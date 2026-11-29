@@ -92,6 +92,7 @@ interface BriefingSource {
   summary: CouncilSynthesis;
   thoughts: CouncilThought[];
   language: CouncilLanguageId;
+  idea?: string;
 }
 
 const DEMO_BRIEFING: BriefingSource = {
@@ -118,6 +119,18 @@ export interface EvaluationSheet {
   runwayMonths: string;
   confidenceScore: number;
   lastUpdated: string;
+}
+
+function emptyEvaluation(): EvaluationSheet {
+  return {
+    currentStage: 'Idea & Architecture',
+    topPriority: '',
+    criticalBottleneck: '',
+    nextMilestone: '',
+    runwayMonths: '',
+    confidenceScore: 5,
+    lastUpdated: new Date().toLocaleString()
+  };
 }
 
 const DEFAULT_FOUNDER_PROFILE: FounderProfile = {
@@ -405,6 +418,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [introBotIndex, setIntroBotIndex] = useState(0);
   const [visionText, setVisionText] = useState('');
+  const [sessionIdea, setSessionIdea] = useState('');
   const [responseLanguageId, setResponseLanguageId] = useState<CouncilLanguageId>(() => {
     return 'en';
   });
@@ -530,16 +544,22 @@ export default function App() {
     try { return localStorage.getItem('COUNCIL_SHOWCASE_DEMO') === 'true'; } catch { return false; }
   });
   const ventureKey = JSON.stringify([isShowcaseDemo, profile.email, profile.companyName]);
+  const [submittedIdeas, setSubmittedIdeas] = useState<Record<string, string>>(() => readVoiceStorage('COUNCIL_SUBMITTED_IDEAS', {}));
+  const submittedIdea = submittedIdeas[ventureKey] || (isShowcaseDemo ? DEMO_VISIONS[1].text : '');
   const councilSessionOwner = useRef('');
   const [briefingSources, setBriefingSources] = useState<Record<string, BriefingSource>>(() => readVoiceStorage('COUNCIL_BRIEFING_SOURCES', {}));
-  const briefingSource = briefingSources[ventureKey] || (isShowcaseDemo ? DEMO_BRIEFING : undefined);
+  const savedBriefing = briefingSources[ventureKey];
+  const briefingSource = isDeliberating ? undefined
+    : savedBriefing && (savedBriefing.idea === submittedIdea || (!savedBriefing.idea && !submittedIdea)) ? savedBriefing
+    : isShowcaseDemo && submittedIdea === DEMO_VISIONS[1].text ? DEMO_BRIEFING : undefined;
   const [briefing, setBriefing] = useState<{ source: BriefingSource; language: CouncilLanguageId; content: CouncilBrief; summaryOnly: boolean } | null>(null);
   const [briefingBusy, setBriefingBusy] = useState(false);
   const [showBriefingReason, setShowBriefingReason] = useState(false);
   const briefingRequest = useRef<AbortController | null>(null);
-  const [advisorChats, setAdvisorChats] = useState<Record<string, { role: 'founder' | 'advisor'; text: string; language?: CouncilLanguageId }[]>>(() => {
-    try { return JSON.parse(localStorage.getItem('COUNCIL_ADVISOR_CHATS') || '{}'); } catch { return {}; }
-  });
+  type AdvisorMessage = { role: 'founder' | 'advisor'; text: string; language?: CouncilLanguageId };
+  const [advisorThreads, setAdvisorThreads] = useState<Record<string, Record<string, AdvisorMessage[]>>>(() => readVoiceStorage('COUNCIL_ADVISOR_THREADS', {}));
+  const advisorThreadKey = JSON.stringify([ventureKey, submittedIdea]);
+  const advisorChats = advisorThreads[advisorThreadKey] || {};
 
   useEffect(() => {
     try { localStorage.setItem('COUNCIL_STAGE', stage); } catch (e) { console.warn(e); }
@@ -558,8 +578,12 @@ export default function App() {
   }, [ventureHistory]);
 
   useEffect(() => {
-    try { localStorage.setItem('COUNCIL_ADVISOR_CHATS', JSON.stringify(advisorChats)); } catch (e) { console.warn(e); }
-  }, [advisorChats]);
+    try { localStorage.setItem('COUNCIL_ADVISOR_THREADS', JSON.stringify(advisorThreads)); } catch (e) { console.warn(e); }
+  }, [advisorThreads]);
+
+  useEffect(() => {
+    try { localStorage.setItem('COUNCIL_SUBMITTED_IDEAS', JSON.stringify(submittedIdeas)); } catch (e) { console.warn(e); }
+  }, [submittedIdeas]);
 
   useEffect(() => {
     try { localStorage.setItem('COUNCIL_VOICE_CHECK_INS', JSON.stringify(checkIns)); } catch (e) { console.warn(e); }
@@ -567,9 +591,9 @@ export default function App() {
 
   useEffect(() => {
     if (councilSessionOwner.current !== ventureKey || isDeliberating || !synthesis || !deliberationFeed.length) return;
-    const source = { summary: synthesis, thoughts: deliberationFeed, language: councilReplyLanguage };
+    const source = { summary: synthesis, thoughts: deliberationFeed, language: councilReplyLanguage, idea: sessionIdea };
     setBriefingSources(previous => ({ ...previous, [ventureKey]: source }));
-  }, [ventureKey, synthesis, deliberationFeed, councilReplyLanguage, isDeliberating]);
+  }, [ventureKey, synthesis, deliberationFeed, councilReplyLanguage, isDeliberating, sessionIdea]);
 
   useEffect(() => {
     try { localStorage.setItem('COUNCIL_BRIEFING_SOURCES', JSON.stringify(briefingSources)); } catch (e) { console.warn(e); }
@@ -891,6 +915,21 @@ export default function App() {
     window.speechSynthesis.speak(utterance);
   };
 
+  const leaveShowcase = () => {
+    if (!isShowcaseDemo) return;
+    setIsShowcaseDemo(false);
+    setVisionText('');
+    setSessionIdea('');
+    setSynthesis(null);
+    setDeliberationFeed([]);
+    setActiveModel(null);
+    setEvalSheet(emptyEvaluation());
+    setVentureHistory([]);
+    voiceTranscript.current = null;
+    councilSessionOwner.current = '';
+    try { localStorage.removeItem('COUNCIL_SHOWCASE_DEMO'); } catch {}
+  };
+
   const handleDummyLogin = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!authEmail.trim() || !authPassword.trim()) {
@@ -898,9 +937,8 @@ export default function App() {
       return;
     }
     setAuthError('');
-    setIsShowcaseDemo(false);
-    try { localStorage.removeItem('COUNCIL_SHOWCASE_DEMO'); } catch {}
-    setProfile(prev => ({ ...prev, email: authEmail, isAuthenticated: true }));
+    leaveShowcase();
+    setProfile(prev => ({ ...(isShowcaseDemo ? DEFAULT_FOUNDER_PROFILE : prev), email: authEmail, isAuthenticated: true }));
     setStage('profile');
   };
 
@@ -908,14 +946,13 @@ export default function App() {
     setAuthEmail('founder@starklabs.io');
     setAuthPassword('supersecretfounder123');
     setAuthError('');
-    setIsShowcaseDemo(false);
-    try { localStorage.removeItem('COUNCIL_SHOWCASE_DEMO'); } catch {}
+    leaveShowcase();
     setProfile(prev => ({
-      ...prev,
+      ...(isShowcaseDemo ? DEFAULT_FOUNDER_PROFILE : prev),
       email: 'founder@starklabs.io',
       isAuthenticated: true,
-      name: prev.name || 'Tony Stark',
-      companyName: prev.companyName || 'Arc Reactor Technologies'
+      name: (!isShowcaseDemo && prev.name) || 'Tony Stark',
+      companyName: (!isShowcaseDemo && prev.companyName) || 'Arc Reactor Technologies'
     }));
     setStage('profile');
   };
@@ -950,17 +987,18 @@ export default function App() {
   // ==========================================
   // ENGINE 1: Google Gemini (Resilient Multi-Model Cascade)
   // ==========================================
-  const callSingleGeminiModel = async (vision: string, modelId: string, languageId: CouncilLanguageId): Promise<any> => {
-    const journeyContext = getFounderJourneyContext(profile, evalSheet);
+  const callSingleGeminiModel = async (vision: string, modelId: string, languageId: CouncilLanguageId, evaluation: EvaluationSheet): Promise<any> => {
+    const journeyContext = getFounderJourneyContext(profile, evaluation);
     const responseLanguage = getCouncilLanguage(languageId);
     const personaVoiceGuides = COUNCIL_PERSONAS.map(persona => {
-      const playbook = retrieveVentureGuidance({ question: vision, ventureContext: journeyContext, advisorId: persona.id as VentureAdvisorId, stage: evalSheet.currentStage, limit: 2 });
+      const playbook = retrieveVentureGuidance({ question: vision, ventureContext: journeyContext, advisorId: persona.id as VentureAdvisorId, stage: evaluation.currentStage, limit: 2 });
       return `${persona.id} (${persona.name}) voice: ${persona.voiceGuide}\n${persona.id} venture guidance:\n${playbook}`;
     }).join('\n\n');
     const prompt = `You are the Venture Vision founder council.
 Founder: ${profile.name || 'Founder'} (${profile.role || 'CEO'})
 Venture: ${profile.companyName || 'The Venture'}
-Raw Venture Vision: "${vision}"
+Submitted venture idea: ${JSON.stringify(vision)}
+Evaluate this specific idea. Use founder context for constraints only. Ignore background that conflicts with the submitted idea. Each advisor must connect at least one concrete recommendation to a customer, workflow, or risk in this submission.
 ${getReplyLanguageGuide(responseLanguage)}
 
 FOUNDER JOURNEY AND LIVE VENTURE CONTEXT (use this to personalize every recommendation):
@@ -1012,7 +1050,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     return reply;
   };
 
-  const executeGeminiDeliberationCascade = async (vision: string, languageId: CouncilLanguageId): Promise<void> => {
+  const executeGeminiDeliberationCascade = async (vision: string, languageId: CouncilLanguageId, evaluation: EvaluationSheet): Promise<void> => {
     // Restrict cloud inference to the approved Gemini 3 family, including when
     // an older or custom model value remains in this browser's localStorage.
     const allowedModels = ['gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.8-flash'];
@@ -1023,7 +1061,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     for (const modelId of candidateModels) {
       try {
         console.info(`[Council OS] Attempting deliberation via Gemini model: ${modelId}...`);
-        const parsed = await callSingleGeminiModel(vision, modelId, languageId);
+        const parsed = await callSingleGeminiModel(vision, modelId, languageId, evaluation);
         await streamFeedItems(parsed.council || [], 750);
         setSynthesis(parsed.synthesis);
         setActiveModel(modelId);
@@ -1070,14 +1108,14 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     }
   };
 
-  const executeGemmaDeliberation = async (vision: string, languageId: CouncilLanguageId): Promise<void> => {
+  const executeGemmaDeliberation = async (vision: string, languageId: CouncilLanguageId, evaluation: EvaluationSheet): Promise<void> => {
     const engine = await initWebLLMEngine();
-    const journeyContext = getFounderJourneyContext(profile, evalSheet);
+    const journeyContext = getFounderJourneyContext(profile, evaluation);
     const responseLanguage = getCouncilLanguage(languageId);
     const adaptiveGuidance = `${getReplyLanguageGuide(responseLanguage)} Adapt all advice to this founder's real constraints and journey. Do not assume full-time availability, outside funding, prior startup experience, or readiness to scale. Recommend an achievable next move for the current stage and resources; call out assumptions or ask one concise question when a key fact is missing. Give clear recommendations based on sound general practice, but label uncertainty about this specific company. Never invent statistics, evidence, laws, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nFounder and venture context:\n${journeyContext}`;
     const personaPrompts = COUNCIL_PERSONAS.map(persona => ({
       id: persona.id,
-      system: `You are ${persona.name}, ${persona.role}. Your focus is ${persona.expertise.join(', ')}. ${persona.voiceGuide} Stay in your own lane; offer your distinct perspective in 2-3 sentences. ${adaptiveGuidance}\n\nRelevant venture playbook:\n${retrieveVentureGuidance({ question: vision, ventureContext: journeyContext, advisorId: persona.id as VentureAdvisorId, stage: evalSheet.currentStage, limit: 2 })}`
+      system: `You are ${persona.name}, ${persona.role}. Your focus is ${persona.expertise.join(', ')}. ${persona.voiceGuide} Stay in your own lane; offer your distinct perspective in 2-3 sentences. ${adaptiveGuidance}\n\nRelevant venture playbook:\n${retrieveVentureGuidance({ question: vision, ventureContext: journeyContext, advisorId: persona.id as VentureAdvisorId, stage: evaluation.currentStage, limit: 2 })}`
     }));
 
     for (const p of personaPrompts) {
@@ -1119,7 +1157,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
       setSynthesis(parsed);
       autoUpdateEvalSheet(parsed.actionItems[0]);
     } catch {
-      const fallbackSynth = generateDynamicHeuristics(vision, profile, evalSheet, languageId).synthesis;
+      const fallbackSynth = generateDynamicHeuristics(vision, profile, evaluation, languageId).synthesis;
       setSynthesis(fallbackSynth);
       autoUpdateEvalSheet(fallbackSynth.actionItems?.[0]);
     }
@@ -1136,8 +1174,8 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
   // ==========================================
   // ENGINE 3: Dynamic Stark Engine (Safety Fallback)
   // ==========================================
-  const executeStarkEngine = async (vision: string, languageId: CouncilLanguageId): Promise<void> => {
-    const { council, synthesis: generatedSynthesis } = generateDynamicHeuristics(vision, profile, evalSheet, languageId);
+  const executeStarkEngine = async (vision: string, languageId: CouncilLanguageId, evaluation: EvaluationSheet): Promise<void> => {
+    const { council, synthesis: generatedSynthesis } = generateDynamicHeuristics(vision, profile, evaluation, languageId);
     for (const t of council) {
       setActiveSpeakerId(t.id);
       await new Promise(r => setTimeout(r, 750));
@@ -1152,8 +1190,8 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
   // ==========================================
   // INTELLIGENT ORCHESTRATOR
   // ==========================================
-  const triggerCouncilDeliberation = async (overrideVision?: string) => {
-    const vision = overrideVision || visionText;
+  const triggerCouncilDeliberation = async () => {
+    const vision = visionText.trim();
     if (isDeliberating || dictationTarget) return;
     if (!vision.trim()) {
       alert('Please describe your venture vision.');
@@ -1161,6 +1199,11 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     }
     setIsDeliberating(true);
     councilSessionOwner.current = ventureKey;
+    const ideaHasChanged = Boolean(submittedIdea && submittedIdea !== vision);
+    const evaluation = ideaHasChanged ? emptyEvaluation() : evalSheet;
+    setSubmittedIdeas(previous => ({ ...previous, [ventureKey]: vision }));
+    setSessionIdea(vision);
+    stopSpeech();
     const languageId = languageChoice === 'auto'
       ? (voiceTranscript.current?.text === vision ? voiceTranscript.current.language : await detectCouncilLanguageAsync(vision))
       : languageChoice;
@@ -1173,7 +1216,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     // MODE: In-Browser Gemma Forced
     if (enginePreference === 'gemma') {
       try {
-        await executeGemmaDeliberation(vision, languageId);
+        await executeGemmaDeliberation(vision, languageId, evaluation);
         setIsDeliberating(false);
         return;
       } catch (err) {
@@ -1185,7 +1228,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     // MODE: Gemini Cloud (Auto or Explicit)
     if (geminiApiKey.trim()) {
       try {
-        await executeGeminiDeliberationCascade(vision, languageId);
+        await executeGeminiDeliberationCascade(vision, languageId, evaluation);
         setIsDeliberating(false);
         return;
       } catch (err) {
@@ -1198,7 +1241,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     if (typeof (navigator as any).gpu !== 'undefined') {
       try {
         console.info('[Orchestrator] Engaging Active In-Browser Gemma 2 2B Engine...');
-        await executeGemmaDeliberation(vision, languageId);
+        await executeGemmaDeliberation(vision, languageId, evaluation);
         setIsDeliberating(false);
         return;
       } catch (err) {
@@ -1209,7 +1252,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
 
     // Standby Fallback: Dynamic Stark Heuristic Engine
     console.info('[Orchestrator] Engaging Dynamic Context-Aware Stark Heuristic Engine (Offline Safety Net)...');
-    await executeStarkEngine(vision, languageId);
+    await executeStarkEngine(vision, languageId, evaluation);
     setIsDeliberating(false);
   };
 
@@ -1219,7 +1262,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
       id: `cycle-${Date.now()}`,
       timestamp: new Date().toLocaleString(),
       cycleNumber: ventureHistory.length + 1,
-      visionSnippet: visionText.slice(0, 120) || 'Core Venture Inception',
+      visionSnippet: (sessionIdea || submittedIdea).slice(0, 120) || 'Core Venture Inception',
       councilVerdict: synthesis?.verdict || 'Council Deliberation Completed',
       evaluationSnapshot: updatedEvaluation,
       modelUsed: activeModel || 'stark_engine'
@@ -1237,16 +1280,19 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
   };
 
   const handleStartNewLoop = () => {
-    setVisionText(prev => prev || ventureHistory[0]?.visionSnippet || '');
-    setDeliberationFeed([]);
-    setSynthesis(null);
-    setActiveModel(null);
-    triggerCouncilDeliberation(visionText || ventureHistory[0]?.visionSnippet);
+    if (isShowcaseDemo) {
+      leaveShowcase();
+      setProfile(prev => ({ ...prev, companyName: 'My Venture' }));
+    } else {
+      setVisionText(submittedIdea || visionText);
+    }
+    setStage('vision_input');
   };
 
   const openShowcaseDemo = () => {
     councilSessionOwner.current = JSON.stringify([true, 'demo@example.com', 'CleanCity AI']);
     const demoVision = DEMO_VISIONS[1].text;
+    setSubmittedIdeas(previous => ({ ...previous, [councilSessionOwner.current]: demoVision }));
     const demoEvaluation: EvaluationSheet = {
       currentStage: 'Closed Beta',
       topPriority: 'Run a two-week pilot with three city teams and measure time-to-response.',
@@ -1259,16 +1305,18 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     const demoVerdict = DEMO_BRIEFING.summary.verdict;
     setProfile(normalizeFounderProfile({ name: 'Demo Founder', role: 'CEO & Co-Founder', companyName: 'CleanCity AI', isAuthenticated: true, email: 'demo@example.com', careerPath: 'Professional transitioning from a full-time job', supportSource: 'Personal savings / bootstrapping', hoursPerWeek: 'Full-time' }));
     setVisionText(demoVision);
+    setSessionIdea(demoVision);
     setEvalSheet(demoEvaluation);
     setSynthesis(DEMO_BRIEFING.summary);
     setCouncilReplyLanguage('en');
     setDeliberationFeed(DEMO_BRIEFING.thoughts);
-    setAdvisorChats(prev => ({
+    const demoThreadKey = JSON.stringify([councilSessionOwner.current, demoVision]);
+    setAdvisorThreads(prev => ({
       ...prev,
-      friday: [
+      [demoThreadKey]: { ...prev[demoThreadKey], friday: [
         { role: 'founder', text: 'What should I focus on during the next pilot sprint?' },
         { role: 'advisor', text: 'Keep the sprint narrow: improve reliability for the two hazard types operators act on most, add a simple review queue, and measure alert-to-action time. Hold new integrations until the pilot proves teams are using the alerts.' }
-      ]
+      ] }
     }));
     setActiveModel('demo_snapshot');
     setVentureHistory([{ id: 'demo-cycle-1', timestamp: new Date().toLocaleDateString(), cycleNumber: 1, visionSnippet: demoVision.slice(0, 120), councilVerdict: demoVerdict, evaluationSnapshot: demoEvaluation, modelUsed: 'demo_snapshot' }]);
@@ -1289,13 +1337,13 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
       ? (spokenLanguage || (advisorTranscript.current?.text === text ? advisorTranscript.current.language : await detectCouncilLanguageAsync(text)))
       : languageChoice;
     const responseLanguage = getCouncilLanguage(detectedLanguageId);
-    const ventureGuidance = retrieveVentureGuidance({ question: `${text}\n${visionText}`, ventureContext: journeyContext, advisorId: advisor.id as VentureAdvisorId, stage: evalSheet.currentStage, limit: 3 });
+    const ventureGuidance = retrieveVentureGuidance({ question: `${text}\n${submittedIdea}`, ventureContext: journeyContext, advisorId: advisor.id as VentureAdvisorId, stage: evalSheet.currentStage, limit: 3 });
     const thread = [...(advisorChats[advisor.id] || []), { role: 'founder' as const, text }];
-    setAdvisorChats(prev => ({ ...prev, [advisor.id]: thread }));
+    setAdvisorThreads(prev => ({ ...prev, [advisorThreadKey]: { ...prev[advisorThreadKey], [advisor.id]: thread } }));
     advisorTranscript.current = null;
     setAdvisorInput('');
     const deliver = (reply: string) => {
-      setAdvisorChats(prev => ({ ...prev, [advisor.id]: [...(prev[advisor.id] || thread), { role: 'advisor', text: reply, language: detectedLanguageId }] }));
+      setAdvisorThreads(prev => ({ ...prev, [advisorThreadKey]: { ...prev[advisorThreadKey], [advisor.id]: [...thread, { role: 'advisor', text: reply, language: detectedLanguageId }] } }));
       if (liveTurn && liveAdvisorSession.current === liveTurn) {
         void speakCouncilText('advisor-' + advisor.id + '-' + thread.length, reply, detectedLanguageId, advisor.id);
       }
@@ -1306,7 +1354,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         const model = ['gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.8-flash'].includes(geminiModel) ? geminiModel : DEFAULT_GEMINI_MODEL;
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\n${getReplyLanguageGuide(responseLanguage)}\n${liveTurn ? 'This is a spoken conversation. Reply in two or three short sentences without markup. Ask at most one follow-up question.' : ''}\n\nFounder: ${profile.name}. Venture: ${profile.companyName}. Venture vision: ${visionText}.\n\nFounder journey and current state:\n${journeyContext}\n\nRelevant venture playbook:\n${ventureGuidance}\n\nAdapt to this person's career path, available time, funding/support, runway, stage, current priority, and energy. Avoid generic advice or assuming full-time work, venture funding, or prior experience. Give practical help sized to their real circumstances; if critical context is missing, ask one concise question. Keep your own voice distinct while replying directly. Distinguish established principles from assumptions about this particular company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nConversation:\n${thread.map(message => `${message.role}: ${message.text}`).join('\n')}` }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 700 } })
+          body: JSON.stringify({ contents: [{ parts: [{ text: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\n${getReplyLanguageGuide(responseLanguage)}\n${liveTurn ? 'This is a spoken conversation. Reply in two or three short sentences without markup. Ask at most one follow-up question.' : ''}\n\nFounder: ${profile.name}. Venture: ${profile.companyName}. Venture vision: ${submittedIdea}.\n\nFounder journey and current state:\n${journeyContext}\n\nRelevant venture playbook:\n${ventureGuidance}\n\nAdapt to this person's career path, available time, funding/support, runway, stage, current priority, and energy. Avoid generic advice or assuming full-time work, venture funding, or prior experience. Give practical help sized to their real circumstances; if critical context is missing, ask one concise question. Keep your own voice distinct while replying directly. Distinguish established principles from assumptions about this particular company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nConversation:\n${thread.map(message => `${message.role}: ${message.text}`).join('\n')}` }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 700 } })
         });
         if (!response.ok) throw new Error(`Gemini returned HTTP ${response.status}`);
         const result = await response.json();
@@ -1317,7 +1365,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
       if (!usesReplyScript(reply, detectedLanguageId)) reply = '';
       if (!reply && typeof (navigator as any).gpu !== 'undefined') {
         const engine = await initWebLLMEngine();
-        const result = await engine.chat.completions.create({ messages: [{ role: 'system', content: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\n${getReplyLanguageGuide(responseLanguage)} Give practical founder advice adapted to their actual career path, resources, available time, runway, stage, current priority, and energy. Do not assume full-time availability or venture funding; size advice to their circumstances and ask one concise question if a critical fact is missing. Keep your own voice distinct. Distinguish established principles from assumptions about this company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nFounder and venture context:\n${journeyContext}\nVision: ${visionText}\n\nRelevant venture playbook:\n${ventureGuidance}` }, ...thread.map(message => ({ role: message.role === 'founder' ? 'user' : 'assistant', content: message.text }))], temperature: 0.7, max_tokens: 650 });
+        const result = await engine.chat.completions.create({ messages: [{ role: 'system', content: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\n${getReplyLanguageGuide(responseLanguage)} Give practical founder advice adapted to their actual career path, resources, available time, runway, stage, current priority, and energy. Do not assume full-time availability or venture funding; size advice to their circumstances and ask one concise question if a critical fact is missing. Keep your own voice distinct. Distinguish established principles from assumptions about this company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nFounder and venture context:\n${journeyContext}\nVision: ${submittedIdea}\n\nRelevant venture playbook:\n${ventureGuidance}` }, ...thread.map(message => ({ role: message.role === 'founder' ? 'user' : 'assistant', content: message.text }))], temperature: 0.7, max_tokens: 650 });
         reply = result.choices[0]?.message?.content?.trim() || '';
       }
       if (!usesReplyScript(reply, detectedLanguageId)) reply = getLocalizedCouncilFallback(detectedLanguageId, advisor.id) || `${advisor.name} is ready to help with ${advisor.expertise[0].toLowerCase()}. Configure a Gemini key or enable WebGPU for a live AI reply. For now, frame the decision, the evidence you have, and what you need to decide next.`;
@@ -1474,6 +1522,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         <h3 className="font-bold">Spoken Council Briefing</h3>
         {languagePicker}
       </div>
+      {briefingSource && submittedIdea && <p className="text-xs text-slate-400 break-words">Idea covered: {submittedIdea}</p>}
       {briefingSource ? (
         <button type="button" disabled={briefingBusy}
           onClick={() => void prepareBriefing()}
@@ -2011,7 +2060,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
                 <span className="text-[10px] font-mono uppercase text-cyan-400">Stage 7: Live Council Deliberation</span>
-                <h2 className="text-xl sm:text-2xl font-black text-white">Advisors Deliberating</h2>
+                <h2 className="text-xl sm:text-2xl font-black text-white">Council Deliberation</h2>
               </div>
               <div className="flex items-center space-x-2">
                 {activeModel && (() => {
@@ -2033,6 +2082,13 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                 )}
               </div>
             </div>
+
+            {(sessionIdea || submittedIdea) && (
+              <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-4">
+                <h3 className="text-xs font-semibold text-slate-400">Idea under review</h3>
+                <p className="mt-1 text-sm text-white whitespace-pre-wrap break-words">{sessionIdea || submittedIdea}</p>
+              </section>
+            )}
 
             {gemmaStatus === 'loading' && (
               <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-700/40 space-y-2">
@@ -2216,7 +2272,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                   className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-indigo-500/50 bg-indigo-950/40 hover:bg-indigo-900/60 text-indigo-200 font-bold text-xs flex items-center justify-center space-x-2 transition"
                 >
                   <RefreshCw className="w-4 h-4" />
-                  <span>Iterate: Re-convene Council</span>
+                  <span>Review idea and reconvene</span>
                 </button>
               </div>
             </div>
@@ -2259,7 +2315,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                     <div className="flex items-center gap-2 text-cyan-300"><Target className="w-4 h-4"/><h2 className="font-bold">Your focus right now</h2></div>
                     <div><div className="text-[10px] uppercase font-mono text-slate-500">Immediate priority</div><p className="text-white font-semibold mt-1">{evalSheet.topPriority}</p></div>
                     <div className="grid sm:grid-cols-2 gap-3"><div className="p-3 rounded-xl bg-slate-950/80"><div className="text-[10px] uppercase font-mono text-red-300">Bottleneck</div><p className="text-sm text-slate-200 mt-1">{evalSheet.criticalBottleneck}</p></div><div className="p-3 rounded-xl bg-slate-950/80"><div className="text-[10px] uppercase font-mono text-emerald-300">Next milestone</div><p className="text-sm text-slate-200 mt-1">{evalSheet.nextMilestone}</p></div></div>
-                    {synthesis && <div className="border-t border-slate-800 pt-3"><div className="text-[10px] uppercase font-mono text-slate-500">Latest council directive</div><p className="text-sm text-slate-200 mt-1">{synthesis.verdict}</p></div>}
+                    {briefingSource && <div className="border-t border-slate-800 pt-3"><div className="text-[10px] uppercase font-mono text-slate-500">Latest council directive</div><p className="text-sm text-slate-200 mt-1">{briefingSource.summary.verdict}</p></div>}
                     <button onClick={() => setStage('evaluation_sheet')} className="text-xs text-cyan-300 hover:text-cyan-200">Update venture evaluation →</button>
                   </section>
                   <section className="rounded-2xl bg-slate-900/80 border border-slate-800 p-5"><h2 className="font-bold text-white">Your council</h2><p className="text-xs text-slate-500 mt-1">Five perspectives, available whenever you need them.</p><div className="mt-4 space-y-2">{COUNCIL_PERSONAS.map(persona => <button key={persona.id} onClick={() => { setSelectedAdvisorId(persona.id); setWorkspaceTab('advisor'); }} className="w-full flex items-center gap-3 p-2.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 text-left"><span className={`w-8 h-8 rounded-lg ${persona.bgColor} ${persona.textColor} grid place-items-center font-black`}>{persona.avatarSymbol}</span><span><span className={`block text-xs font-bold ${persona.textColor}`}>{persona.name}</span><span className="block text-[10px] text-slate-500">{persona.role}</span></span><ChevronRight className="w-4 h-4 ml-auto text-slate-600" /></button>)}</div></section>
@@ -2372,7 +2428,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
 
             {workspaceTab === 'council' && councilBriefing}
             {workspaceTab === 'council' && (
-              <div className="space-y-4"><div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5"><h2 className="text-xl font-black text-white">Convene the council</h2><p className="text-sm text-slate-400 mt-1">Bring all five advisors back around your current venture thesis.</p><button onClick={handleStartNewLoop} className="mt-4 px-5 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-sm font-bold flex items-center gap-2"><Users className="w-4 h-4"/>Start a new council session</button></div><div className="grid sm:grid-cols-2 gap-3">{COUNCIL_PERSONAS.map(persona => <button key={persona.id} onClick={() => { setSelectedAdvisorId(persona.id); setWorkspaceTab('advisor'); }} className={`p-4 rounded-2xl text-left border ${persona.borderColor} ${persona.bgColor}`}><div className={`font-black ${persona.textColor}`}>{persona.name}</div><div className="text-xs text-slate-300 mt-1">{persona.role}</div><p className="text-xs text-slate-500 mt-2">{persona.tagline}</p><span className="inline-block text-[10px] text-cyan-300 mt-3">Talk one-on-one →</span></button>)}</div>{deliberationFeed.length > 0 && <div className="space-y-3"><h3 className="font-bold text-white">Latest council session</h3>{deliberationFeed.map(thought => <div key={thought.id} className="p-4 rounded-xl bg-slate-900 border border-slate-800"><div className="text-xs font-bold text-cyan-300">{thought.personaName}</div><p className="text-sm text-slate-300 mt-1">{thought.thought}</p></div>)}</div>}</div>
+              <div className="space-y-4"><div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5"><h2 className="text-xl font-black text-white">Convene the council</h2><p className="text-sm text-slate-400 mt-1">Review or replace the idea before starting a new council session.</p><button onClick={handleStartNewLoop} className="mt-4 px-5 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-sm font-bold flex items-center gap-2"><Users className="w-4 h-4"/>Start a new council session</button></div><div className="grid sm:grid-cols-2 gap-3">{COUNCIL_PERSONAS.map(persona => <button key={persona.id} onClick={() => { setSelectedAdvisorId(persona.id); setWorkspaceTab('advisor'); }} className={`p-4 rounded-2xl text-left border ${persona.borderColor} ${persona.bgColor}`}><div className={`font-black ${persona.textColor}`}>{persona.name}</div><div className="text-xs text-slate-300 mt-1">{persona.role}</div><p className="text-xs text-slate-500 mt-2">{persona.tagline}</p><span className="inline-block text-[10px] text-cyan-300 mt-3">Talk one-on-one →</span></button>)}</div>{Boolean(briefingSource?.thoughts.length) && <div className="space-y-3"><h3 className="font-bold text-white">Latest council session</h3>{briefingSource?.thoughts.map(thought => <div key={thought.id} className="p-4 rounded-xl bg-slate-900 border border-slate-800"><div className="text-xs font-bold text-cyan-300">{thought.personaName}</div><p className="text-sm text-slate-300 mt-1">{thought.thought}</p></div>)}</div>}</div>
             )}
 
             {workspaceTab === 'advisor' && (() => {

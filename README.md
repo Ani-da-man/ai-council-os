@@ -17,6 +17,8 @@ There are two ways to explore the app. No real account is needed; the sign-in is
 
 This is the quickest option for a short review. It opens saved sample content, so you can see the main workspace without first running an AI evaluation.
 
+To try your own idea from the sample workspace, choose **Convene AI Council**. Enter your idea in the editor and submit it. The council results show the exact **Idea under review**.
+
 ### Walk through the founder flow
 
 1. On the welcome page, choose **Enter Founder Chamber**.
