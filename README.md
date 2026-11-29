@@ -62,9 +62,9 @@ With Docker running and the Compose plugin installed, run this from the reposito
 docker compose up
 ```
 
-Open [http://localhost:8080](http://localhost:8080) and select **Explore the startup workspace demo**. The first run builds the app and serves it from a local container. The demo works without a Gemini key. To try live Gemini responses or cloud speech, enter your own key in the app's **Configuration** panel.
+Open [http://localhost:3000](http://localhost:3000) and select **Explore the startup workspace demo**. The first run builds the app and serves its main screen from the local container. The app starts without a `.env` file or a Gemini key. To try live Gemini responses or cloud speech, enter your own key in the app's **Configuration** panel.
 
-If port 8080 is busy, set `VENTURE_VISION_PORT` to another port before running Compose. After pulling new code, use `docker compose up --build` to rebuild the app. Stop and remove the container with `docker compose down`.
+If port 3000 is busy, set `VENTURE_VISION_PORT` to another port before running Compose. See [`.env.example`](.env.example) for optional settings. After pulling new code, use `docker compose up --build` to rebuild the app. Stop and remove the container with `docker compose down`.
 
 ### Node.js
 

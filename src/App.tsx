@@ -1640,7 +1640,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
           <div className="py-12 md:py-16 text-center space-y-8 max-w-3xl mx-auto">
             <div className="inline-flex items-center space-x-2 px-4 py-1.5 rounded-full border border-cyan-500/30 bg-cyan-950/40 text-cyan-300 text-xs tracking-wider">
               <Sparkles className="w-4 h-4 text-cyan-400" />
-              <span>Dual Active Intelligence: Cloud Gemini 3 Family + In-Browser Gemma 2 2B</span>
+              <span>In-browser Gemma and optional Gemini 3 cloud guidance</span>
             </div>
             <h1 className="text-4xl sm:text-6xl font-black tracking-tight text-white leading-tight">
               Never Founder Alone.{' '}
@@ -1654,7 +1654,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto text-left">
               {[
-                { tier: '1', name: 'Gemini Cloud (Active)', desc: 'Flagship reasoning & fast critique via Google AI.', border: 'border-cyan-500/40 bg-cyan-950/30', badge: 'text-cyan-400', dot: 'bg-cyan-400' },
+                { tier: '1', name: geminiApiKey.trim() ? 'Gemini Cloud (Active)' : 'Gemini Cloud (Optional)', desc: geminiApiKey.trim() ? 'Flagship reasoning & fast critique via Google AI.' : 'Key not set. You can open the demo or use local guidance.', border: 'border-cyan-500/40 bg-cyan-950/30', badge: 'text-cyan-400', dot: 'bg-cyan-400' },
                 { tier: '2', name: 'Gemma 2 2B (Active)', desc: '100% private in-browser SLM via WebGPU. Zero API key.', border: 'border-emerald-500/40 bg-emerald-950/30', badge: 'text-emerald-400', dot: 'bg-emerald-400' },
                 { tier: '3', name: 'Stark Engine (Standby)', desc: 'Dynamic context-tailored fallback safety net.', border: 'border-amber-500/40 bg-amber-950/30', badge: 'text-amber-400', dot: 'bg-amber-500' }
               ].map(t => (
