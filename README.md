@@ -37,6 +37,20 @@ This is the quickest option for a short review. It opens saved sample content, s
 
 ## Run locally
 
+### Docker Compose
+
+With Docker running and the Compose plugin installed, run this from the repository root:
+
+```bash
+docker compose up
+```
+
+Open [http://localhost:8080](http://localhost:8080) and select **Explore the startup workspace demo**. The first run builds the app and serves it from a local container. The demo works without a Gemini key. To try live Gemini responses or cloud speech, enter your own key in the app's **Configuration** panel.
+
+If port 8080 is busy, set `VENTURE_VISION_PORT` to another port before running Compose. After pulling new code, use `docker compose up --build` to rebuild the app. Stop and remove the container with `docker compose down`.
+
+### Node.js
+
 Requirements: Node.js 20 or later.
 
 ```bash
