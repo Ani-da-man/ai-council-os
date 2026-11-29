@@ -1,7 +1,7 @@
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
 
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 RUN npm ci
 COPY index.html postcss.config.js tailwind.config.js tsconfig.json vite.config.ts ./
 COPY src/ ./src/
