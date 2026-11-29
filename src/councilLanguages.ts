@@ -72,17 +72,25 @@ export function detectCouncilLanguage(text: string): CouncilLanguageId {
 export async function detectCouncilLanguageAsync(text: string): Promise<CouncilLanguageId> {
   const fallback = detectCouncilLanguage(text);
   if (!text.trim()) return 'en';
+  const Detector = (window as any).LanguageDetector;
+  if (!Detector?.create) return fallback;
+  const request = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const detect = async () => {
+    try {
+      const detector = await Detector.create({ expectedInputLanguages: COUNCIL_LANGUAGES.map(language => language.id), signal: request.signal });
+      try {
+        const results = await detector.detect(text);
+        const match = COUNCIL_LANGUAGES.find(language => results?.[0]?.detectedLanguage?.toLowerCase().split('-')[0] === language.id);
+        return match && (results[0].confidence ?? 0) >= 0.55 ? match.id : fallback;
+      } finally { detector.destroy?.(); }
+    } catch { return fallback; }
+  };
   try {
-    const Detector = (window as any).LanguageDetector;
-    if (Detector?.create) {
-      const detector = await Detector.create({ expectedInputLanguages: COUNCIL_LANGUAGES.map(language => language.locale) });
-      const results = await detector.detect(text);
-      await detector.destroy?.();
-      const match = COUNCIL_LANGUAGES.find(language => results?.[0]?.detectedLanguage?.toLowerCase().startsWith(language.id));
-      if (match && (results[0].confidence ?? 0) >= 0.55) return match.id;
-    }
-  } catch { /* Use deterministic Unicode/script detection where the browser API is unavailable. */ }
-  return fallback;
+    return await Promise.race([detect(), new Promise<CouncilLanguageId>(resolve => {
+      timer = setTimeout(() => { request.abort(); resolve(fallback); }, 1200);
+    })]);
+  } finally { clearTimeout(timer); }
 }
 
 type LocalizedFallback = { council: Record<string, string>; verdict: string; actions: string[] };

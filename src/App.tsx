@@ -9,6 +9,7 @@ import {
 import { retrieveVentureGuidance, type VentureAdvisorId } from './venturePlaybook';
 import { startBrowserDictation, type DictationSession } from './browserDictation';
 import { findDeviceVoice, generateCouncilSpeech, getSpeechProfile } from './councilSpeech';
+import { checkInFields, checkInKeys, generateVoiceDraft, readVoiceStorage, type CheckInDraft, type CouncilBrief, type SavedCheckIn } from './workspaceVoice';
 import { COUNCIL_LANGUAGES, detectCouncilLanguageAsync, getCouncilLanguage, getReplyLanguageGuide, getLocalizedCouncilFallback, getLocalizedSynthesisFallback, usesReplyScript, type CouncilLanguageId } from './councilLanguages';
 
 // ==========================================
@@ -43,6 +44,7 @@ export type AppStage =
 
 export type IntelligenceTier = string;
 export type EnginePreference = 'auto' | 'gemini' | 'gemma';
+type DictationTarget = 'vision' | 'advisor' | 'checkIn' | 'checkInAnswer';
 
 export interface CouncilPersona {
   id: string;
@@ -85,6 +87,28 @@ export interface CouncilSynthesis {
   actionItems: string[];
   riskFactor: 'Low' | 'Moderate' | 'High' | 'Existential';
 }
+
+interface BriefingSource {
+  summary: CouncilSynthesis;
+  thoughts: CouncilThought[];
+  language: CouncilLanguageId;
+}
+
+const DEMO_BRIEFING: BriefingSource = {
+  language: 'en',
+  summary: {
+    verdict: 'Prove that city teams act faster and spend less when road and waste hazards are detected early.',
+    actionItems: ['Run a focused pilot with three municipal teams.', 'Track precision, response time, and cost per resolved issue.', 'Interview operators weekly and remove false-positive friction.'],
+    riskFactor: 'Moderate'
+  },
+  thoughts: [
+    { id: 'jarvis', personaName: 'J.A.R.V.I.S.', role: 'Chief of Staff & Governance', thought: 'Define data retention and municipal access roles before expanding camera coverage.', status: 'completed' },
+    { id: 'friday', personaName: 'F.R.I.D.A.Y.', role: 'Product & Tech Lead', thought: 'Keep the pilot focused on the two hazard classes operators act on most often.', status: 'completed' },
+    { id: 'edith', personaName: 'E.D.I.T.H.', role: 'Strategy & Investor Lens', thought: 'Measure operational savings and response time; those outcomes support a credible buying case.', status: 'completed' },
+    { id: 'dume', personaName: 'D.U.M.-E', role: 'Founder Morale & Wellness', thought: 'A small, well-measured pilot is meaningful progress. Protect time for recovery between field visits.', status: 'completed' },
+    { id: 'ultron', personaName: 'ULTRON', role: 'Reality Check & Tough Love', thought: 'The threat is false positives. If operators stop trusting alerts, the product has no value. Measure trust alongside model accuracy.', status: 'completed' }
+  ]
+};
 
 export interface EvaluationSheet {
   currentStage: string;
@@ -398,7 +422,7 @@ export default function App() {
   const voiceTranscript = useRef<{ text: string; language: CouncilLanguageId } | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const dictation = useRef<DictationSession | null>(null);
-  const [dictationTarget, setDictationTarget] = useState<'vision' | 'advisor' | null>(null);
+  const [dictationTarget, setDictationTarget] = useState<DictationTarget | null>(null);
   const advisorTranscript = useRef<{ text: string; language: CouncilLanguageId } | null>(null);
   const [isDeliberating, setIsDeliberating] = useState(false);
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
@@ -486,13 +510,33 @@ export default function App() {
   });
 
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
-  const [workspaceTab, setWorkspaceTab] = useState<'overview' | 'roadmap' | 'council' | 'advisor'>('overview');
+  const [workspaceTab, setWorkspaceTab] = useState<'overview' | 'roadmap' | 'council' | 'advisor' | 'checkIn'>('overview');
   const [selectedAdvisorId, setSelectedAdvisorId] = useState(COUNCIL_PERSONAS[0].id);
   const [advisorInput, setAdvisorInput] = useState('');
   const [advisorBusy, setAdvisorBusy] = useState(false);
+  const [liveAdvisor, setLiveAdvisor] = useState(false);
+  const liveAdvisorSession = useRef<object | null>(null);
+  const advisorRequestActive = useRef(false);
+  const liveTurnTimer = useRef<ReturnType<typeof setTimeout>>();
+  const [checkInInput, setCheckInInput] = useState('');
+  const [checkInAnswer, setCheckInAnswer] = useState('');
+  const [checkInDraft, setCheckInDraft] = useState<{ notes: CheckInDraft; language: CouncilLanguageId; manual: boolean } | null>(null);
+  const [checkInStatus, setCheckInStatus] = useState('');
+  const [checkInBusy, setCheckInBusy] = useState(false);
+  const checkInTranscript = useRef<{ text: string; language: CouncilLanguageId } | null>(null);
+  const voiceDraftRequest = useRef<AbortController | null>(null);
+  const [checkIns, setCheckIns] = useState<SavedCheckIn[]>(() => readVoiceStorage('COUNCIL_VOICE_CHECK_INS', []));
   const [isShowcaseDemo, setIsShowcaseDemo] = useState(() => {
     try { return localStorage.getItem('COUNCIL_SHOWCASE_DEMO') === 'true'; } catch { return false; }
   });
+  const ventureKey = JSON.stringify([isShowcaseDemo, profile.email, profile.companyName]);
+  const councilSessionOwner = useRef('');
+  const [briefingSources, setBriefingSources] = useState<Record<string, BriefingSource>>(() => readVoiceStorage('COUNCIL_BRIEFING_SOURCES', {}));
+  const briefingSource = briefingSources[ventureKey] || (isShowcaseDemo ? DEMO_BRIEFING : undefined);
+  const [briefing, setBriefing] = useState<{ source: BriefingSource; language: CouncilLanguageId; content: CouncilBrief; summaryOnly: boolean } | null>(null);
+  const [briefingBusy, setBriefingBusy] = useState(false);
+  const [showBriefingReason, setShowBriefingReason] = useState(false);
+  const briefingRequest = useRef<AbortController | null>(null);
   const [advisorChats, setAdvisorChats] = useState<Record<string, { role: 'founder' | 'advisor'; text: string; language?: CouncilLanguageId }[]>>(() => {
     try { return JSON.parse(localStorage.getItem('COUNCIL_ADVISOR_CHATS') || '{}'); } catch { return {}; }
   });
@@ -516,6 +560,37 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem('COUNCIL_ADVISOR_CHATS', JSON.stringify(advisorChats)); } catch (e) { console.warn(e); }
   }, [advisorChats]);
+
+  useEffect(() => {
+    try { localStorage.setItem('COUNCIL_VOICE_CHECK_INS', JSON.stringify(checkIns)); } catch (e) { console.warn(e); }
+  }, [checkIns]);
+
+  useEffect(() => {
+    if (councilSessionOwner.current !== ventureKey || isDeliberating || !synthesis || !deliberationFeed.length) return;
+    const source = { summary: synthesis, thoughts: deliberationFeed, language: councilReplyLanguage };
+    setBriefingSources(previous => ({ ...previous, [ventureKey]: source }));
+  }, [ventureKey, synthesis, deliberationFeed, councilReplyLanguage, isDeliberating]);
+
+  useEffect(() => {
+    try { localStorage.setItem('COUNCIL_BRIEFING_SOURCES', JSON.stringify(briefingSources)); } catch (e) { console.warn(e); }
+  }, [briefingSources]);
+
+  useEffect(() => {
+    setBriefing(null);
+    setBriefingBusy(false);
+    setShowBriefingReason(false);
+    return () => briefingRequest.current?.abort();
+  }, [briefingSource, languageChoice]);
+
+  useEffect(() => {
+    setCheckInInput('');
+    setCheckInAnswer('');
+    setCheckInDraft(null);
+    setCheckInStatus('');
+    setCheckInBusy(false);
+    checkInTranscript.current = null;
+    return () => voiceDraftRequest.current?.abort();
+  }, [ventureKey]);
 
   useEffect(() => {
     try { localStorage.setItem('COUNCIL_ENGINE_PREF', enginePreference); } catch (e) { console.warn(e); }
@@ -581,16 +656,20 @@ export default function App() {
     setIsRecording(false);
     setVoicePending(false);
     setVoiceTranscriptionStatus('');
+    setLiveAdvisor(false);
     return () => {
+      liveAdvisorSession.current = null;
+      clearTimeout(liveTurnTimer.current);
       const active = dictation.current;
       dictation.current = null;
       active?.cancel();
     };
   }, [stage, workspaceTab, selectedAdvisorId]);
 
-  const toggleDictation = async (target: 'vision' | 'advisor') => {
+  const toggleDictation = async (target: DictationTarget) => {
     if (voicePending) return;
     if (dictation.current) {
+      clearTimeout(liveTurnTimer.current);
       setVoicePending(true);
       setVoiceTranscriptionStatus('Finishing dictation…');
       dictation.current.stop();
@@ -600,31 +679,63 @@ export default function App() {
     stopSpeech();
     const controller = new AbortController();
     const signal = controller.signal;
-    const initialText = (target === 'vision' ? visionText : advisorInput).trimEnd();
+    const initialText = { vision: visionText, advisor: advisorInput, checkIn: checkInInput, checkInAnswer }[target].trimEnd();
+    const liveTurn = target === 'advisor' ? liveAdvisorSession.current : null;
+    let latestSpeech = '';
+    let latestText = '';
+    let latestLanguage: CouncilLanguageId | undefined;
     const finish = (message?: string) => {
+      clearTimeout(liveTurnTimer.current);
       dictation.current = null;
       setDictationTarget(null);
       setIsRecording(false);
       setVoicePending(false);
       setVoiceTranscriptionStatus(message || '');
+      if (liveTurn && liveAdvisorSession.current === liveTurn && latestSpeech && !message) {
+        void sendAdvisorMessage(latestText, liveTurn, latestLanguage);
+      }
     };
     const updateTranscript = (speech: string, language?: CouncilLanguageId) => {
       const text = [initialText, speech.trim()].filter(Boolean).join(' ');
+      if (liveTurn && speech.trim() !== latestSpeech) {
+        clearTimeout(liveTurnTimer.current);
+        if (speech.trim() && !cloudVoiceTranscription) liveTurnTimer.current = setTimeout(() => {
+          if (liveAdvisorSession.current !== liveTurn || !dictation.current) return;
+          setVoicePending(true);
+          setVoiceTranscriptionStatus('Finishing your turn…');
+          dictation.current.stop();
+        }, 1800);
+      }
+      latestSpeech = speech.trim();
+      latestText = text.trim();
+      latestLanguage = language;
       if (target === 'vision') {
         voiceTranscript.current = language ? { text, language } : null;
         if (language) setResponseLanguageId(language);
         setVisionText(text);
-      } else {
+      } else if (target === 'advisor') {
         advisorTranscript.current = language ? { text, language } : null;
         setAdvisorInput(text);
+      } else if (target === 'checkIn') {
+        checkInTranscript.current = language ? { text, language } : null;
+        setCheckInInput(text);
+      } else {
+        setCheckInAnswer(text);
       }
     };
 
+    if (target === 'checkIn') {
+      setCheckInAnswer('');
+      setCheckInDraft(null);
+      setCheckInStatus('');
+    }
     setDictationTarget(target);
     setVoiceTranscriptionStatus('Starting microphone…');
 
     if (!cloudVoiceTranscription || !geminiApiKey.trim()) {
-      const detectedLanguage = target === 'vision' ? responseLanguageId : advisorTranscript.current?.language || 'en';
+      const detectedLanguage = target === 'vision'
+        ? responseLanguageId
+        : (target === 'advisor' ? advisorTranscript.current?.language : checkInDraft?.language || checkInTranscript.current?.language) || 'en';
       const locale = getCouncilLanguage(languageChoice === 'auto' ? detectedLanguage : languageChoice).locale;
       try {
         const session = startBrowserDictation(locale, {
@@ -685,7 +796,7 @@ export default function App() {
           const result = await transcribeRecordedAudio(new Blob(chunks, { type }), signal);
           if (signal.aborted) return;
           updateTranscript(result.text, result.language);
-          finish('Transcript added. Review it before sending.');
+          finish(liveTurn ? undefined : 'Transcript added. Review it before sending.');
         } catch {
           if (!signal.aborted) finish('Gemini could not transcribe this recording. Try live dictation or record again.');
         }
@@ -1049,6 +1160,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
       return;
     }
     setIsDeliberating(true);
+    councilSessionOwner.current = ventureKey;
     const languageId = languageChoice === 'auto'
       ? (voiceTranscript.current?.text === vision ? voiceTranscript.current.language : await detectCouncilLanguageAsync(vision))
       : languageChoice;
@@ -1133,6 +1245,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
   };
 
   const openShowcaseDemo = () => {
+    councilSessionOwner.current = JSON.stringify([true, 'demo@example.com', 'CleanCity AI']);
     const demoVision = DEMO_VISIONS[1].text;
     const demoEvaluation: EvaluationSheet = {
       currentStage: 'Closed Beta',
@@ -1143,19 +1256,13 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
       confidenceScore: 7,
       lastUpdated: new Date().toLocaleDateString()
     };
-    const demoVerdict = 'Prove that city teams act faster and spend less when road and waste hazards are detected early.';
+    const demoVerdict = DEMO_BRIEFING.summary.verdict;
     setProfile(normalizeFounderProfile({ name: 'Demo Founder', role: 'CEO & Co-Founder', companyName: 'CleanCity AI', isAuthenticated: true, email: 'demo@example.com', careerPath: 'Professional transitioning from a full-time job', supportSource: 'Personal savings / bootstrapping', hoursPerWeek: 'Full-time' }));
     setVisionText(demoVision);
     setEvalSheet(demoEvaluation);
-    setSynthesis({ verdict: demoVerdict, actionItems: ['Run a focused pilot with three municipal teams.', 'Track precision, response time, and cost per resolved issue.', 'Interview operators weekly and remove false-positive friction.'], riskFactor: 'Moderate' });
+    setSynthesis(DEMO_BRIEFING.summary);
     setCouncilReplyLanguage('en');
-    setDeliberationFeed([
-      { id: 'jarvis', personaName: 'J.A.R.V.I.S.', role: 'Chief of Staff & Governance', thought: 'Define data retention and municipal access roles before expanding camera coverage.', status: 'completed' },
-      { id: 'friday', personaName: 'F.R.I.D.A.Y.', role: 'Product & Tech Lead', thought: 'Keep the pilot focused on the two hazard classes operators act on most often.', status: 'completed' },
-      { id: 'edith', personaName: 'E.D.I.T.H.', role: 'Strategy & Investor Lens', thought: 'Measure operational savings and response time; those outcomes support a credible buying case.', status: 'completed' },
-      { id: 'dume', personaName: 'D.U.M.-E', role: 'Founder Morale & Wellness', thought: 'A small, well-measured pilot is meaningful progress. Protect time for recovery between field visits.', status: 'completed' },
-      { id: 'ultron', personaName: 'ULTRON', role: 'Reality Check & Tough Love', thought: 'The threat is false positives. If operators stop trusting alerts, the product has no value. Measure trust alongside model accuracy.', status: 'completed' }
-    ]);
+    setDeliberationFeed(DEMO_BRIEFING.thoughts);
     setAdvisorChats(prev => ({
       ...prev,
       friday: [
@@ -1171,14 +1278,15 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     setStage('workspace');
   };
 
-  const sendAdvisorMessage = async () => {
-    const text = advisorInput.trim();
-    if (!text || advisorBusy || dictationTarget) return;
+  const sendAdvisorMessage = async (spokenText?: string, liveTurn?: object, spokenLanguage?: CouncilLanguageId) => {
+    const text = (spokenText ?? advisorInput).trim();
+    if (!text || advisorRequestActive.current || (!liveTurn && dictationTarget)) return;
+    advisorRequestActive.current = true;
     const advisor = COUNCIL_PERSONAS.find(persona => persona.id === selectedAdvisorId) || COUNCIL_PERSONAS[0];
     const journeyContext = getFounderJourneyContext(profile, evalSheet);
     setAdvisorBusy(true);
     const detectedLanguageId = languageChoice === 'auto'
-      ? (advisorTranscript.current?.text === text ? advisorTranscript.current.language : await detectCouncilLanguageAsync(text))
+      ? (spokenLanguage || (advisorTranscript.current?.text === text ? advisorTranscript.current.language : await detectCouncilLanguageAsync(text)))
       : languageChoice;
     const responseLanguage = getCouncilLanguage(detectedLanguageId);
     const ventureGuidance = retrieveVentureGuidance({ question: `${text}\n${visionText}`, ventureContext: journeyContext, advisorId: advisor.id as VentureAdvisorId, stage: evalSheet.currentStage, limit: 3 });
@@ -1186,13 +1294,19 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     setAdvisorChats(prev => ({ ...prev, [advisor.id]: thread }));
     advisorTranscript.current = null;
     setAdvisorInput('');
+    const deliver = (reply: string) => {
+      setAdvisorChats(prev => ({ ...prev, [advisor.id]: [...(prev[advisor.id] || thread), { role: 'advisor', text: reply, language: detectedLanguageId }] }));
+      if (liveTurn && liveAdvisorSession.current === liveTurn) {
+        void speakCouncilText('advisor-' + advisor.id + '-' + thread.length, reply, detectedLanguageId, advisor.id);
+      }
+    };
     try {
       let reply = '';
       if (geminiApiKey.trim()) try {
         const model = ['gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.8-flash'].includes(geminiModel) ? geminiModel : DEFAULT_GEMINI_MODEL;
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\n${getReplyLanguageGuide(responseLanguage)}\n\nFounder: ${profile.name}. Venture: ${profile.companyName}. Venture vision: ${visionText}.\n\nFounder journey and current state:\n${journeyContext}\n\nRelevant venture playbook:\n${ventureGuidance}\n\nAdapt to this person's career path, available time, funding/support, runway, stage, current priority, and energy. Avoid generic advice or assuming full-time work, venture funding, or prior experience. Give practical help sized to their real circumstances; if critical context is missing, ask one concise question. Keep your own voice distinct while replying directly. Distinguish established principles from assumptions about this particular company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nConversation:\n${thread.map(message => `${message.role}: ${message.text}`).join('\n')}` }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 700 } })
+          body: JSON.stringify({ contents: [{ parts: [{ text: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\n${getReplyLanguageGuide(responseLanguage)}\n${liveTurn ? 'This is a spoken conversation. Reply in two or three short sentences without markup. Ask at most one follow-up question.' : ''}\n\nFounder: ${profile.name}. Venture: ${profile.companyName}. Venture vision: ${visionText}.\n\nFounder journey and current state:\n${journeyContext}\n\nRelevant venture playbook:\n${ventureGuidance}\n\nAdapt to this person's career path, available time, funding/support, runway, stage, current priority, and energy. Avoid generic advice or assuming full-time work, venture funding, or prior experience. Give practical help sized to their real circumstances; if critical context is missing, ask one concise question. Keep your own voice distinct while replying directly. Distinguish established principles from assumptions about this particular company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nConversation:\n${thread.map(message => `${message.role}: ${message.text}`).join('\n')}` }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 700 } })
         });
         if (!response.ok) throw new Error(`Gemini returned HTTP ${response.status}`);
         const result = await response.json();
@@ -1207,15 +1321,102 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         reply = result.choices[0]?.message?.content?.trim() || '';
       }
       if (!usesReplyScript(reply, detectedLanguageId)) reply = getLocalizedCouncilFallback(detectedLanguageId, advisor.id) || `${advisor.name} is ready to help with ${advisor.expertise[0].toLowerCase()}. Configure a Gemini key or enable WebGPU for a live AI reply. For now, frame the decision, the evidence you have, and what you need to decide next.`;
-      setAdvisorChats(prev => ({ ...prev, [advisor.id]: [...(prev[advisor.id] || thread), { role: 'advisor', text: reply, language: detectedLanguageId }] }));
+      deliver(reply);
     } catch (error: any) {
-      setAdvisorChats(prev => ({ ...prev, [advisor.id]: [...(prev[advisor.id] || thread), { role: 'advisor', language: detectedLanguageId, text: getLocalizedCouncilFallback(detectedLanguageId, advisor.id) || 'The live advisor is unavailable. Start by writing down your decision, the evidence you have, and the next fact you need to learn.' }] }));
-    } finally { setAdvisorBusy(false); }
+      deliver(getLocalizedCouncilFallback(detectedLanguageId, advisor.id) || 'The live advisor is unavailable. Start by writing down your decision, the evidence you have, and the next fact you need to learn.');
+    } finally {
+      advisorRequestActive.current = false;
+      setAdvisorBusy(false);
+    }
+  };
+
+  const prepareCheckIn = async (manual = false) => {
+    const input = checkInInput.trim();
+    if (!input || (checkInBusy && !manual) || dictationTarget) return;
+    const answer = checkInAnswer.trim();
+    const request = new AbortController();
+    voiceDraftRequest.current?.abort();
+    voiceDraftRequest.current = request;
+    setCheckInBusy(true);
+    setCheckInStatus('');
+    stopSpeech();
+    try {
+      const language = languageChoice === 'auto'
+        ? (checkInTranscript.current?.text === input ? checkInTranscript.current.language : await detectCouncilLanguageAsync(input))
+        : languageChoice;
+      const fallback: CheckInDraft = {
+        summary: [input, answer].filter(Boolean).join('\n\n'),
+        question: '', topPriority: '', criticalBottleneck: '', nextMilestone: ''
+      };
+      const notes = await generateVoiceDraft(manual ? '' : geminiApiKey, geminiModel, [
+        getReplyLanguageGuide(getCouncilLanguage(language)),
+        'Turn this founder update into a short factual diary summary and proposed evaluation changes. Do not invent facts or treat suggestions as commitments. Only populate a field if the founder explicitly described a changed priority, bottleneck, or milestone. Leave unknown fields empty. Ask at most one short clarifying question if a missing detail would change a proposal. Leave question empty when a follow-up answer is supplied.',
+        JSON.stringify({ update: input, followUpQuestion: answer ? checkInDraft?.notes.question : undefined, followUpAnswer: answer, currentEvaluation: evalSheet })
+      ].join('\n\n'), fallback, request.signal);
+      const generated = notes !== fallback && usesReplyScript(notes.summary, language)
+        && Object.values(notes).every(value => !value || usesReplyScript(value, language));
+      const draftLanguage = generated || languageChoice === 'auto' ? language : await detectCouncilLanguageAsync(input);
+      if (!request.signal.aborted) setCheckInDraft({ notes: generated ? notes : fallback, language: draftLanguage, manual: !generated });
+    } finally {
+      if (!request.signal.aborted) setCheckInBusy(false);
+    }
+  };
+
+  const saveCheckIn = () => {
+    if (!checkInDraft || checkInBusy || dictationTarget || !checkInDraft.notes.summary.trim()) return;
+    const { notes } = checkInDraft;
+    const updates = Object.fromEntries(checkInKeys
+      .map(key => [key, notes[key].trim()])
+      .filter(([key, value]) => value && evalSheet[key] !== value));
+    const timestamp = new Date().toISOString();
+    setCheckIns(previous => [{ id: crypto.randomUUID(), venture: ventureKey, timestamp, summary: notes.summary.trim(), updates }, ...previous]);
+    if (Object.keys(updates).length) setEvalSheet(previous => ({ ...previous, ...updates, lastUpdated: new Date(timestamp).toLocaleString() }));
+    stopSpeech();
+    checkInTranscript.current = null;
+    setCheckInInput('');
+    setCheckInAnswer('');
+    setCheckInDraft(null);
+    setCheckInStatus('Check-in saved to your venture log.');
+  };
+
+  const prepareBriefing = async () => {
+    const source = briefingSource;
+    if (!source || briefingBusy) return;
+    const language = languageChoice === 'auto' ? source.language : languageChoice;
+    const request = new AbortController();
+    briefingRequest.current?.abort();
+    briefingRequest.current = request;
+    setBriefingBusy(true);
+    setShowBriefingReason(false);
+    stopSpeech();
+    try {
+      const fallback: CouncilBrief = {
+        agreement: source.summary.verdict,
+        disagreement: '',
+        nextStep: source.summary.actionItems[0] || '',
+        reasoning: ''
+      };
+      const content = await generateVoiceDraft(geminiApiKey, geminiModel, [
+        getReplyLanguageGuide(getCouncilLanguage(language)),
+        'Write a spoken council briefing from this source only. Give a short standalone sentence for real agreement, a standalone sentence only if advisors actually differ (otherwise use an empty string), and a concrete next step from the directive. In reasoning, explain why the council chose that step using the recorded views and facts. Do not invent disagreements, evidence, names, outcomes, or rationale. Keep reasoning empty if the source does not explain it. Ground all sections in the session; label uncertainty. Use no markdown or spoken headings.',
+        JSON.stringify(source)
+      ].join('\n\n'), fallback, request.signal);
+      const generated = content !== fallback && Boolean(content.agreement && content.nextStep)
+        && Object.values(content).every(value => !value || usesReplyScript(value, language));
+      if (!request.signal.aborted) setBriefing({
+        source,
+        content: generated ? content : fallback,
+        language: generated ? language : source.language,
+        summaryOnly: !generated
+      });
+    } finally {
+      if (!request.signal.aborted) setBriefingBusy(false);
+    }
   };
 
   const languagePicker = (
     <select aria-label="Conversation language" value={languageChoice}
-      disabled={Boolean(dictationTarget) || advisorBusy || isDeliberating}
+      disabled={Boolean(dictationTarget) || advisorBusy || isDeliberating || checkInBusy}
       onChange={event => setLanguageChoice(event.target.value as CouncilLanguageId | 'auto')}
       className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm">
       <option value="auto">Auto detect</option>
@@ -1223,12 +1424,14 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     </select>
   );
   const inputLanguage = getCouncilLanguage(languageChoice === 'auto' ? responseLanguageId : languageChoice);
-  const dictationButton = (target: 'vision' | 'advisor') => {
+  const dictationButton = (target: DictationTarget) => {
     const active = dictationTarget === target;
-    const label = active ? 'Stop dictation' : 'Start dictation';
+    const label = target === 'checkInAnswer' ? (active ? 'Stop follow-up dictation' : 'Dictate follow-up answer') : target === 'advisor' && liveAdvisor
+      ? (active ? 'Finish voice turn' : speakingThoughtId ? 'Interrupt and speak' : 'Speak to advisor')
+      : (active ? 'Stop dictation' : 'Start dictation');
     return (
       <button type="button" onClick={() => void toggleDictation(target)}
-        disabled={voicePending || (target === 'advisor' && advisorBusy) || isDeliberating}
+        disabled={voicePending || (Boolean(dictationTarget) && !active) || (target === 'advisor' && advisorBusy) || checkInBusy || isDeliberating}
         aria-label={label} title={label} aria-pressed={active}
         className={`absolute top-2 right-2 grid place-items-center w-9 h-9 rounded-lg disabled:opacity-50 ${active && isRecording ? 'bg-red-600 text-white' : 'bg-cyan-950 text-cyan-200 hover:bg-cyan-900'}`}>
         {active ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -1263,6 +1466,46 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         setSpeechNotice('The spoken reply could not play. The written reply is available.');
       }
     }}>Play prepared audio</button>
+  );
+
+  const councilBriefing = (
+    <section className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="font-bold">Spoken Council Briefing</h3>
+        {languagePicker}
+      </div>
+      {briefingSource ? (
+        <button type="button" disabled={briefingBusy}
+          onClick={() => void prepareBriefing()}
+          className="text-sm font-semibold text-cyan-300 disabled:opacity-50">
+          {briefingBusy ? 'Preparing briefing…' : briefing ? 'Refresh briefing' : 'Prepare briefing'}
+        </button>
+      ) : <p className="text-sm text-slate-400">Complete a council session to hear a briefing.</p>}
+      {briefing && briefing.source === briefingSource && (
+        <>
+          {briefing.summaryOnly && <p className="text-xs text-slate-400">Here’s the saved directive in its original language. Connect Gemini to generate a full briefing.</p>}
+          <dl className="space-y-2 text-sm">
+            <div><dt className="font-semibold">{briefing.summaryOnly ? 'Council verdict' : 'Where the council agrees'}</dt><dd lang={getCouncilLanguage(briefing.language).locale} className="text-slate-300">{briefing.content.agreement}</dd></div>
+            {briefing.content.disagreement && <div><dt className="font-semibold">Where views differ</dt><dd lang={getCouncilLanguage(briefing.language).locale} className="text-slate-300">{briefing.content.disagreement}</dd></div>}
+            <div><dt className="font-semibold">Next step</dt><dd lang={getCouncilLanguage(briefing.language).locale} className="text-slate-300">{briefing.content.nextStep}</dd></div>
+          </dl>
+          <div className="flex flex-wrap gap-3 text-sm">
+            <button type="button" className="text-cyan-300" onClick={() => {
+              if (speakingThoughtId === 'council-briefing') stopSpeech();
+              else void speakCouncilText('council-briefing', [briefing.content.agreement, briefing.content.disagreement, briefing.content.nextStep].filter(Boolean).join('\n\n'), briefing.language, 'directive');
+            }}>{speakingThoughtId === 'council-briefing' ? 'Stop briefing' : 'Listen to briefing'}</button>
+            {briefing.content.reasoning && <button type="button" className="text-cyan-300" onClick={() => {
+              setShowBriefingReason(true);
+              if (speakingThoughtId === 'council-briefing-why') stopSpeech();
+              else void speakCouncilText('council-briefing-why', briefing.content.reasoning, briefing.language, 'directive');
+            }}>{speakingThoughtId === 'council-briefing-why' ? 'Stop explanation' : 'Why this next step?'}</button>}
+          </div>
+          {showBriefingReason && <p lang={getCouncilLanguage(briefing.language).locale} className="text-sm text-slate-300">{briefing.content.reasoning}</p>}
+        </>
+      )}
+      {workspaceTab === 'council' && speechNotice && <p role="status" className="text-xs text-cyan-200">{speechNotice}</p>}
+      {workspaceTab === 'council' && resumeSpeech}
+    </section>
   );
 
   return (
@@ -1331,7 +1574,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         <nav className="relative z-10 border-b border-slate-800/80 bg-slate-950/70">
           <div className="max-w-5xl mx-auto px-4 sm:px-6 py-2 flex gap-2 overflow-x-auto">
             {([
-              ['overview', LayoutDashboard, 'Overview'], ['roadmap', Map, 'Roadmap'], ['council', Users, 'AI Council'], ['advisor', MessageCircle, 'Talk to an Advisor']
+              ['overview', LayoutDashboard, 'Overview'], ['checkIn', Mic, 'Voice Check-in'], ['roadmap', Map, 'Roadmap'], ['council', Users, 'AI Council'], ['advisor', MessageCircle, 'Talk to an Advisor']
             ] as const).map(([tab, Icon, label]) => (
               <button key={tab} onClick={() => setWorkspaceTab(tab)} className={`shrink-0 px-3 py-2 rounded-lg flex items-center gap-2 text-xs font-semibold transition ${workspaceTab === tab ? 'bg-cyan-950 text-cyan-300 border border-cyan-700/70' : 'text-slate-400 hover:text-white hover:bg-slate-900'}`}>
                 <Icon className="w-4 h-4" />{label}
@@ -1882,6 +2125,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                 </div>
               </div>
             )}
+            {!isDeliberating && synthesis && councilBriefing}
           </div>
         )}
 
@@ -2024,6 +2268,99 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
               </div>
             )}
 
+            {workspaceTab === 'checkIn' && (
+              <section className="max-w-3xl mx-auto space-y-5">
+                <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 className="text-xl font-bold">Voice Check-in</h2>
+                    {languagePicker}
+                  </div>
+                  <p className="text-sm text-slate-400">What changed in your venture? Talk through progress, blockers, and what you plan to do next.</p>
+                  <div className="relative">
+                    <textarea rows={4} aria-label="Check-in update" value={checkInInput}
+                      readOnly={checkInBusy || dictationTarget === 'checkIn'}
+                      onChange={event => {
+                        checkInTranscript.current = null;
+                        setCheckInInput(event.target.value);
+                        setCheckInAnswer('');
+                        setCheckInDraft(null);
+                        setCheckInStatus('');
+                      }}
+                      placeholder="We ran two pilots this week…"
+                      className="w-full p-3 pr-14 rounded-xl bg-slate-950 border border-slate-700 text-sm" />
+                    {dictationButton('checkIn')}
+                  </div>
+                  {dictationStatus}{dictationOptions}
+                  <button type="button" disabled={!checkInInput.trim() || checkInBusy || Boolean(dictationTarget)}
+                    onClick={() => void prepareCheckIn()}
+                    className="px-4 py-2 rounded-lg bg-cyan-500 text-slate-950 font-semibold disabled:opacity-40">
+                    {checkInBusy ? 'Preparing draft…' : 'Prepare check-in'}
+                  </button>
+                  {!checkInDraft && <button type="button" disabled={!checkInInput.trim() || Boolean(dictationTarget)}
+                    onClick={() => void prepareCheckIn(true)} className="ml-3 text-sm text-cyan-300 disabled:opacity-40">
+                    Review without AI
+                  </button>}
+                  {checkInStatus && <p role="status" className="text-sm text-emerald-300">{checkInStatus}</p>}
+                </div>
+                {checkInDraft && (
+                  <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-4">
+                    <div className="flex flex-wrap justify-between gap-3">
+                      <h3 className="font-bold">Review before saving</h3>
+                      <button type="button" className="text-sm text-cyan-300"
+                        onClick={() => speakingThoughtId === 'check-in-review' ? stopSpeech() : void speakCouncilText('check-in-review', [checkInDraft.notes.question || checkInDraft.notes.summary, ...(!checkInDraft.notes.question ? checkInKeys.map(key => checkInDraft.notes[key]).filter(Boolean) : [])].join('. '), checkInDraft.language, 'jarvis')}>
+                        {speakingThoughtId === 'check-in-review' ? 'Stop audio' : checkInDraft.notes.question ? 'Listen to follow-up' : 'Listen to draft'}
+                      </button>
+                    </div>
+                    {speechNotice && <p role="status" className="text-xs text-cyan-200">{speechNotice}</p>}
+                    {resumeSpeech}
+                    {checkInDraft.manual && <p className="text-xs text-slate-400">Automatic suggestions are unavailable. You can save your notes and add any changes below.</p>}
+                    {checkInDraft.notes.question && (
+                      <div className="space-y-2 text-sm">
+                        <p lang={getCouncilLanguage(checkInDraft.language).locale}>{checkInDraft.notes.question}</p>
+                        <div className="relative">
+                          <input aria-label="Optional follow-up answer" value={checkInAnswer}
+                            readOnly={checkInBusy || dictationTarget === 'checkInAnswer'}
+                            onChange={event => setCheckInAnswer(event.target.value)} placeholder="Optional follow-up answer"
+                            className="w-full min-h-[52px] p-2 pr-14 rounded-lg bg-slate-950 border border-slate-700" />
+                          {dictationButton('checkInAnswer')}
+                        </div>
+                        <button type="button" disabled={!checkInAnswer.trim() || checkInBusy || Boolean(dictationTarget)}
+                          onClick={() => void prepareCheckIn()} className="text-xs text-cyan-300 disabled:opacity-40">Update draft with answer</button>
+                      </div>
+                    )}
+                    <label className="block text-sm">Venture log summary
+                      <textarea rows={3} value={checkInDraft.notes.summary} disabled={checkInBusy}
+                        onChange={event => setCheckInDraft({ ...checkInDraft, notes: { ...checkInDraft.notes, summary: event.target.value } })}
+                        className="mt-1 w-full p-2 rounded-lg bg-slate-950 border border-slate-700" />
+                    </label>
+                    {checkInKeys.map(key => (
+                      <label key={key} className="block text-sm">{checkInFields[key]}
+                        <span className="block text-xs text-slate-400">Current: {evalSheet[key] || 'None'}</span>
+                        <input value={checkInDraft.notes[key]} placeholder="Leave blank to keep the current value" disabled={checkInBusy}
+                          onChange={event => setCheckInDraft({ ...checkInDraft, notes: { ...checkInDraft.notes, [key]: event.target.value } })}
+                          className="mt-1 w-full p-2 rounded-lg bg-slate-950 border border-slate-700" />
+                      </label>
+                    ))}
+                    <button type="button" onClick={saveCheckIn} disabled={checkInBusy || Boolean(dictationTarget) || !checkInDraft.notes.summary.trim()}
+                      className="px-4 py-2 rounded-lg bg-emerald-400 text-slate-950 font-semibold disabled:opacity-40">Confirm and save</button>
+                  </div>
+                )}
+                <div className="space-y-3">
+                  <h3 className="font-bold">Venture check-in log</h3>
+                  {checkIns.filter(entry => entry.venture === ventureKey).map(entry => (
+                    <article key={entry.id} className="rounded-xl bg-slate-900 border border-slate-800 p-4">
+                      <time dateTime={entry.timestamp} className="text-xs text-slate-400">{new Date(entry.timestamp).toLocaleString()}</time>
+                      <p className="mt-1 text-sm whitespace-pre-wrap">{entry.summary}</p>
+                      {checkInKeys.filter(key => entry.updates[key]).map(key => (
+                        <p key={key} className="mt-1 text-xs text-slate-300">{checkInFields[key]}: {entry.updates[key]}</p>
+                      ))}
+                    </article>
+                  ))}
+                  {!checkIns.some(entry => entry.venture === ventureKey) && <p className="text-sm text-slate-400">Your saved updates will appear here.</p>}
+                </div>
+              </section>
+            )}
+
             {workspaceTab === 'roadmap' && (
               <section className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 sm:p-7">
                 <span className="text-[10px] font-mono uppercase text-cyan-400">Venture roadmap</span><h2 className="text-2xl font-black text-white mt-1">The next chapters</h2><p className="text-sm text-slate-400 mt-1">A simple stage map. Update your current stage and milestone as the company moves.</p>
@@ -2033,6 +2370,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
               </section>
             )}
 
+            {workspaceTab === 'council' && councilBriefing}
             {workspaceTab === 'council' && (
               <div className="space-y-4"><div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5"><h2 className="text-xl font-black text-white">Convene the council</h2><p className="text-sm text-slate-400 mt-1">Bring all five advisors back around your current venture thesis.</p><button onClick={handleStartNewLoop} className="mt-4 px-5 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-sm font-bold flex items-center gap-2"><Users className="w-4 h-4"/>Start a new council session</button></div><div className="grid sm:grid-cols-2 gap-3">{COUNCIL_PERSONAS.map(persona => <button key={persona.id} onClick={() => { setSelectedAdvisorId(persona.id); setWorkspaceTab('advisor'); }} className={`p-4 rounded-2xl text-left border ${persona.borderColor} ${persona.bgColor}`}><div className={`font-black ${persona.textColor}`}>{persona.name}</div><div className="text-xs text-slate-300 mt-1">{persona.role}</div><p className="text-xs text-slate-500 mt-2">{persona.tagline}</p><span className="inline-block text-[10px] text-cyan-300 mt-3">Talk one-on-one →</span></button>)}</div>{deliberationFeed.length > 0 && <div className="space-y-3"><h3 className="font-bold text-white">Latest council session</h3>{deliberationFeed.map(thought => <div key={thought.id} className="p-4 rounded-xl bg-slate-900 border border-slate-800"><div className="text-xs font-bold text-cyan-300">{thought.personaName}</div><p className="text-sm text-slate-300 mt-1">{thought.thought}</p></div>)}</div>}</div>
             )}
@@ -2048,6 +2386,28 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                       <p className="text-[11px] text-slate-400">{advisor.role}</p>
                     </div>
                     <div className="ml-auto flex flex-wrap gap-2 items-center">
+                      <button type="button" aria-pressed={liveAdvisor}
+                        disabled={!liveAdvisor && Boolean(dictationTarget)}
+                        onClick={() => {
+                          if (liveAdvisor) {
+                            liveAdvisorSession.current = null;
+                            clearTimeout(liveTurnTimer.current);
+                            const active = dictation.current;
+                            dictation.current = null;
+                            active?.cancel();
+                            setDictationTarget(null);
+                            setVoicePending(false);
+                            setIsRecording(false);
+                            setVoiceTranscriptionStatus('');
+                            stopSpeech();
+                          } else {
+                            liveAdvisorSession.current = {};
+                          }
+                          setLiveAdvisor(!liveAdvisor);
+                        }}
+                        className={`rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-40 ${liveAdvisor ? 'bg-cyan-500 text-slate-950' : 'bg-slate-800 text-cyan-200'}`}>
+                        {liveAdvisor ? 'End live mode' : 'Start live mode'}
+                      </button>
                       {languagePicker}
                       <select aria-label="Choose advisor" value={advisor.id}
                         onChange={event => { stopSpeech(); setSpeechNotice(''); setSelectedAdvisorId(event.target.value); }}
@@ -2056,6 +2416,14 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                       </select>
                     </div>
                   </div>
+                  {liveAdvisor && (
+                    <p className="px-4 pt-3 text-xs text-cyan-200">
+                      {cloudVoiceTranscription
+                        ? 'Click the mic to talk, then click again to send. Replies play aloud.'
+                        : 'Click the mic to speak. Your words appear live. Pause to send, or click the mic again. Replies play aloud.'}
+                      {' '}Click the mic during playback to interrupt and speak.
+                    </p>
+                  )}
                   <div className="min-h-80 max-h-[55vh] overflow-y-auto p-4 space-y-3">
                     {messages.length === 0 && (
                       <div className="text-center py-16">
@@ -2090,7 +2458,10 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                   <p className="px-4 text-xs text-slate-400">{playbackDescription}</p>
                   {speechNotice && <p className="px-4 pt-2 text-xs text-cyan-200" role="status">{speechNotice}</p>}
                   {resumeSpeech}
-                  <form onSubmit={event => { event.preventDefault(); void sendAdvisorMessage(); }} className="p-3 flex gap-2">
+                  <form onSubmit={event => {
+                    event.preventDefault();
+                    if (!dictationTarget) void sendAdvisorMessage(undefined, liveAdvisorSession.current || undefined);
+                  }} className="p-3 flex gap-2">
                     <div className="relative flex-1 min-w-0">
                       <input value={advisorInput} readOnly={dictationTarget === 'advisor'} aria-label="Message to advisor"
                         onChange={event => { advisorTranscript.current = null; setAdvisorInput(event.target.value); }}

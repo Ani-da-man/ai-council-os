@@ -35,6 +35,12 @@ This is the quickest option for a short review. It opens saved sample content, s
 - **One-on-one advisor:** talk with a selected council member at any point.
 - **Evaluation and history:** save a snapshot of the venture's current state and look back at earlier council cycles.
 
+### Try the voice workflows
+
+- **Voice Check-in:** Open the tab and dictate or type a progress update. Select **Prepare check-in**, review the draft, and use **Confirm and save** to add it to the venture log and apply any changes you approve. Gemini can suggest field updates and ask one follow-up. Without a key, you can still save and edit the draft yourself. You can also dictate into the focused text box with Wispr Flow.
+- **Live Advisor Mode:** In **Talk to an Advisor**, select **Start live mode**. Click the mic and speak. With live browser dictation, pause or click again to send. With Gemini transcription, click again to end your turn and send. Replies play aloud in the assigned advisor's voice when playback is available. Click the mic during playback to interrupt and take another turn.
+- **Spoken Council Briefing:** In **AI Council** or after a council session, select **Prepare briefing**. Listen to the next step and where advisors agree or differ. Use **Why this next step?** when the session records enough context to explain it. Without Gemini, the app can read the saved directive in its original language.
+
 ## Run locally
 
 ### Docker Compose
