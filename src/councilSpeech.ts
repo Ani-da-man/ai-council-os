@@ -13,14 +13,30 @@ export function getSpeechProfile(personaId: string) {
   return profiles[personaId] || profiles.directive;
 }
 
+// Named voices are only considered if the browser actually exposes them.
+// https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support#text-to-speech
+const microsoftVoices: Partial<Record<CouncilLanguage['id'], Record<'male' | 'female', string[]>>> = {
+  ta: { male: ['valluvar', 'kumar', 'surya', 'anbu'], female: ['pallavi', 'saranya', 'kani', 'venba'] },
+  te: { male: ['mohan'], female: ['shruti'] },
+  kn: { male: ['gagan'], female: ['sapna'] },
+  ml: { male: ['midhun'], female: ['sobhana'] },
+  mr: { male: ['manohar'], female: ['aarohi'] },
+  gu: { male: ['niranjan'], female: ['dhwani'] },
+  bn: { male: ['bashkar'], female: ['tanishaa', 'nabanita'] },
+  hi: { male: ['madhur', 'aarav', 'arjun', 'kunal', 'rehaan'], female: ['swara', 'ananya', 'aarti', 'kavya'] }
+};
+
 export function findDeviceVoice(voices: SpeechSynthesisVoice[], language: CouncilLanguage, personaId: string) {
   const { gender } = getSpeechProfile(personaId);
   const matching = voices.filter(voice => {
     if (voice.lang.toLowerCase().split(/[-_]/)[0] !== language.id) return false;
     if (!gender) return true;
-    // Web Speech exposes no gender field. Only accept explicitly labeled device voices.
     const labels = voice.name.toLowerCase().match(/\b(?:male|female)\b/g);
-    return Boolean(labels?.length && labels.every(label => label === gender));
+    if (labels?.length) return labels.every(label => label === gender);
+    const identifier = `${voice.name} ${voice.voiceURI}`.toLowerCase();
+    if (!/microsoft|neural/.test(identifier)) return false;
+    const names = identifier.split(/[^a-z]+/);
+    return microsoftVoices[language.id]?.[gender].some(name => names.includes(name) || names.includes(`${name}neural`)) || false;
   });
   matching.sort((a, b) => a.voiceURI.localeCompare(b.voiceURI));
   return matching.find(voice => voice.lang.toLowerCase().replace('_', '-') === language.locale.toLowerCase()) || matching[0];

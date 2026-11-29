@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { retrieveVentureGuidance, type VentureAdvisorId } from './venturePlaybook';
 import { startBrowserDictation, type DictationSession } from './browserDictation';
+import { transcribeOnDevice } from './localTranscription';
 import { findDeviceVoice, generateCouncilSpeech, getSpeechProfile } from './councilSpeech';
 import { checkInFields, checkInKeys, generateVoiceDraft, readVoiceStorage, type CheckInDraft, type CouncilBrief, type SavedCheckIn } from './workspaceVoice';
 import { COUNCIL_LANGUAGES, detectCouncilLanguageAsync, getCouncilLanguage, getReplyLanguageGuide, getLocalizedCouncilFallback, getLocalizedSynthesisFallback, usesReplyScript, type CouncilLanguageId } from './councilLanguages';
@@ -26,6 +27,7 @@ import { COUNCIL_LANGUAGES, detectCouncilLanguageAsync, getCouncilLanguage, getR
 
 const DEFAULT_GEMINI_MODEL = 'gemini-3-flash-preview';
 const GEMMA_WEBLLM_MODEL = 'gemma-2-2b-it-q4f16_1-MLC';
+const GEMMA_WEBLLM_COMPATIBLE_MODEL = 'gemma-2-2b-it-q4f32_1-MLC';
 
 // ==========================================
 // TYPES & DATA STRUCTURES
@@ -281,7 +283,7 @@ function getTierLabel(tier: IntelligenceTier): { label: string; color: string; d
   if (tier.includes('3.5-flash')) return { label: 'Gemini 3.5 Flash (Active Cloud)', color: 'text-blue-400', dot: 'bg-blue-400' };
   if (tier.includes('3.8-flash')) return { label: 'Gemini 3.8 Flash (Active Cloud)', color: 'text-sky-400', dot: 'bg-sky-400' };
   if (tier.startsWith('gemini') || tier.includes('pro') || tier.includes('flash')) return { label: `${tier} (Gemini Cloud)`, color: 'text-cyan-300', dot: 'bg-cyan-300' };
-  if (tier === 'gemma_webllm') return { label: 'Gemma 2 2B (In-Browser Local SLM)', color: 'text-emerald-400', dot: 'bg-emerald-400' };
+  if (tier === 'gemma_webllm' || tier === 'gemma_mixed') return { label: tier === 'gemma_mixed' ? 'Gemma + Stark (local)' : 'Gemma 2 2B (In-Browser Local SLM)', color: 'text-emerald-400', dot: 'bg-emerald-400' };
   return { label: 'Stark Engine (Standby Heuristic)', color: 'text-amber-400', dot: 'bg-amber-500' };
 }
 
@@ -431,6 +433,7 @@ export default function App() {
   const [councilReplyLanguage, setCouncilReplyLanguage] = useState<CouncilLanguageId>('en');
   const playback = useRef<{ request: AbortController; audio?: HTMLAudioElement; url?: string } | null>(null);
   const [cloudVoiceTranscription, setCloudVoiceTranscription] = useState(false);
+  const [preferLocalSpeech, setPreferLocalSpeech] = useState(false);
   const [voiceTranscriptionStatus, setVoiceTranscriptionStatus] = useState('');
   const [voicePending, setVoicePending] = useState(false);
   const voiceTranscript = useRef<{ text: string; language: CouncilLanguageId } | null>(null);
@@ -485,6 +488,9 @@ export default function App() {
 
   const [showKeyModal, setShowKeyModal] = useState(false);
   const webllmEngineRef = useRef<any>(null);
+  const webllmLoadRef = useRef<Promise<any> | null>(null);
+  const gemmaFailure = useRef('');
+  const [councilEngineNotice, setCouncilEngineNotice] = useState('');
   const [gemmaStatus, setGemmaStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [gemmaProgress, setGemmaProgress] = useState('');
   const [gemmaDownloadPct, setGemmaDownloadPct] = useState(0);
@@ -705,6 +711,8 @@ export default function App() {
     const signal = controller.signal;
     const initialText = { vision: visionText, advisor: advisorInput, checkIn: checkInInput, checkInAnswer }[target].trimEnd();
     const liveTurn = target === 'advisor' ? liveAdvisorSession.current : null;
+    const useCloudSpeech = cloudVoiceTranscription && Boolean(geminiApiKey.trim());
+    const useRecordedSpeech = useCloudSpeech || preferLocalSpeech || languageChoice === 'auto';
     let latestSpeech = '';
     let latestText = '';
     let latestLanguage: CouncilLanguageId | undefined;
@@ -723,7 +731,7 @@ export default function App() {
       const text = [initialText, speech.trim()].filter(Boolean).join(' ');
       if (liveTurn && speech.trim() !== latestSpeech) {
         clearTimeout(liveTurnTimer.current);
-        if (speech.trim() && !cloudVoiceTranscription) liveTurnTimer.current = setTimeout(() => {
+        if (speech.trim() && !useRecordedSpeech) liveTurnTimer.current = setTimeout(() => {
           if (liveAdvisorSession.current !== liveTurn || !dictation.current) return;
           setVoicePending(true);
           setVoiceTranscriptionStatus('Finishing your turn…');
@@ -756,11 +764,8 @@ export default function App() {
     setDictationTarget(target);
     setVoiceTranscriptionStatus('Starting microphone…');
 
-    if (!cloudVoiceTranscription || !geminiApiKey.trim()) {
-      const detectedLanguage = target === 'vision'
-        ? responseLanguageId
-        : (target === 'advisor' ? advisorTranscript.current?.language : checkInDraft?.language || checkInTranscript.current?.language) || 'en';
-      const locale = getCouncilLanguage(languageChoice === 'auto' ? detectedLanguage : languageChoice).locale;
+    if (!useRecordedSpeech) {
+      const locale = getCouncilLanguage(languageChoice).locale;
       try {
         const session = startBrowserDictation(locale, {
           onListening: () => {
@@ -771,7 +776,7 @@ export default function App() {
           onFinish: finish
         });
         if (session) dictation.current = session;
-        else finish('Live dictation is unavailable in this browser. Use Gemini transcription below, or open the app in Chrome or Edge.');
+        else finish('Live dictation is unavailable in this browser. Select on-device transcription, or try Chrome or Edge.');
       } catch {
         finish('Could not start live dictation. Check microphone permissions and try again.');
       }
@@ -779,7 +784,7 @@ export default function App() {
     }
 
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      finish('Recording is unavailable in this browser. Check microphone permissions or switch off Gemini transcription to try live dictation.');
+      finish('Recording is unavailable in this browser. Check microphone permissions, or select a language and try browser dictation.');
       return;
     }
 
@@ -799,7 +804,7 @@ export default function App() {
     };
 
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
       if (signal.aborted) { tracksOff(); return; }
       const chunks: Blob[] = [];
       recorder = new MediaRecorder(stream);
@@ -814,15 +819,28 @@ export default function App() {
         if (signal.aborted) return;
         setIsRecording(false);
         setVoicePending(true);
-        setVoiceTranscriptionStatus('Transcribing your recording…');
+        setVoiceTranscriptionStatus(useCloudSpeech ? 'Transcribing with Gemini…' : 'Starting the on-device speech model…');
         try {
           const type = (recorder?.mimeType || chunks[0]?.type || 'audio/webm').split(';')[0];
-          const result = await transcribeRecordedAudio(new Blob(chunks, { type }), signal);
+          const recording = new Blob(chunks, { type });
+          const language = languageChoice === 'auto' ? undefined : languageChoice;
+          const local = () => transcribeOnDevice(recording, language, signal, setVoiceTranscriptionStatus);
+          const result = useCloudSpeech ? await transcribeRecordedAudio(recording, signal).catch(() => {
+            signal.throwIfAborted();
+            setVoiceTranscriptionStatus('Gemini transcription is unavailable. Trying on-device transcription…');
+            return local();
+          }) : await local();
           if (signal.aborted) return;
           updateTranscript(result.text, result.language);
-          finish(liveTurn ? undefined : 'Transcript added. Review it before sending.');
-        } catch {
-          if (!signal.aborted) finish('Gemini could not transcribe this recording. Try live dictation or record again.');
+          finish(liveTurn ? undefined : `Detected ${getCouncilLanguage(result.language).name}. Review the transcript before sending.`);
+        } catch (error) {
+          if (!signal.aborted) {
+            console.warn('Speech transcription unavailable:', error);
+            const message = error instanceof Error ? error.message : '';
+            finish(/^(No |Could not identify|Local speech|The local speech)/.test(message)
+              ? message
+              : 'The recording could not be transcribed. Select a language and try browser dictation, or check the connection for the speech model download.');
+          }
         }
       };
       recorder.start();
@@ -851,7 +869,15 @@ export default function App() {
     setSpeechNotice('');
   }, [stage, workspaceTab]);
 
+  useEffect(() => {
+    window.speechSynthesis?.getVoices();
+  }, []);
+
   const speakCouncilText = async (id: string, text: string, languageId = councilReplyLanguage, personaId = id) => {
+    if (dictation.current) {
+      setSpeechNotice('Stop dictation before playing a reply.');
+      return;
+    }
     stopSpeech();
     setSpeechNotice('');
     const language = getCouncilLanguage(languageId);
@@ -901,7 +927,8 @@ export default function App() {
     const voice = findDeviceVoice(window.speechSynthesis.getVoices(), language, personaId);
     if (!voice) {
       const voiceType = profile.gender ? ` ${profile.gender}` : '';
-      finish(`No matching${voiceType} ${language.name} device voice is available. Check your Gemini configuration to hear this reply.`);
+      const cloud = geminiApiKey.trim() ? 'Gemini playback was unavailable.' : 'Gemini voice is not configured.';
+      finish(`${cloud} This browser has no matching${voiceType} ${language.name} voice. Try another browser or add a matching system voice. The written reply is available.`);
       return;
     }
     const utterance = new SpeechSynthesisUtterance(text);
@@ -1079,7 +1106,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
   // ==========================================
   // ENGINE 2: Gemma 2 2B via WebLLM (In-Browser WebGPU)
   // ==========================================
-  const initWebLLMEngine = async (): Promise<any> => {
+  const loadWebLLMEngine = async (): Promise<any> => {
     if (webllmEngineRef.current) return webllmEngineRef.current;
     setGemmaStatus('loading');
     setGemmaProgress('Initializing WebGPU shader pipelines...');
@@ -1087,8 +1114,13 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
 
     try {
       // Dynamic import to keep initial bundle tiny and resilient
+      const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ features: ReadonlySet<string> } | null> } }).gpu;
+      if (!gpu) throw new Error('WebGPU is unavailable in this browser.');
+      const adapter = await gpu.requestAdapter();
+      if (!adapter) throw new Error('The browser could not find an available WebGPU adapter. Check hardware acceleration.');
       const { CreateMLCEngine } = await import('@mlc-ai/web-llm');
-      const engine = await CreateMLCEngine(GEMMA_WEBLLM_MODEL, {
+      const model = adapter.features.has('shader-f16') ? GEMMA_WEBLLM_MODEL : GEMMA_WEBLLM_COMPATIBLE_MODEL;
+      const engine = await CreateMLCEngine(model, {
         initProgressCallback: (report: any) => {
           setGemmaProgress(report.text || 'Loading local model weights...');
           if (typeof report.progress === 'number') {
@@ -1097,19 +1129,32 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         }
       });
       webllmEngineRef.current = engine;
+      gemmaFailure.current = '';
       setGemmaStatus('ready');
       setGemmaProgress('Gemma 2 2B active and ready in-browser.');
       return engine;
     } catch (err: any) {
       console.error('[WebLLM] Initialization error:', err);
       setGemmaStatus('error');
-      setGemmaProgress(`Failed: ${err?.message || 'WebGPU unsupported'}`);
+      const message = String(err?.message || '');
+      gemmaFailure.current = /WebGPU is unavailable|WebGPU adapter/.test(message)
+        ? message
+        : /memory|allocation|device lost/i.test(message)
+          ? 'Gemma could not reserve enough GPU memory or lost its GPU device.'
+          : 'Gemma could not load its model files or initialize WebGPU. Check your connection and hardware acceleration.';
+      setGemmaProgress(gemmaFailure.current);
       throw err;
     }
   };
 
+  const initWebLLMEngine = () => {
+    if (webllmEngineRef.current) return Promise.resolve(webllmEngineRef.current);
+    return webllmLoadRef.current ||= loadWebLLMEngine().finally(() => { webllmLoadRef.current = null; });
+  };
+
   const executeGemmaDeliberation = async (vision: string, languageId: CouncilLanguageId, evaluation: EvaluationSheet): Promise<void> => {
     const engine = await initWebLLMEngine();
+    const fallback = generateDynamicHeuristics(vision, profile, evaluation, languageId);
     const journeyContext = getFounderJourneyContext(profile, evaluation);
     const responseLanguage = getCouncilLanguage(languageId);
     const adaptiveGuidance = `${getReplyLanguageGuide(responseLanguage)} Adapt all advice to this founder's real constraints and journey. Do not assume full-time availability, outside funding, prior startup experience, or readiness to scale. Recommend an achievable next move for the current stage and resources; call out assumptions or ask one concise question when a key fact is missing. Give clear recommendations based on sound general practice, but label uncertainty about this specific company. Never invent statistics, evidence, laws, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nFounder and venture context:\n${journeyContext}`;
@@ -1118,6 +1163,8 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
       system: `You are ${persona.name}, ${persona.role}. Your focus is ${persona.expertise.join(', ')}. ${persona.voiceGuide} Stay in your own lane; offer your distinct perspective in 2-3 sentences. ${adaptiveGuidance}\n\nRelevant venture playbook:\n${retrieveVentureGuidance({ question: vision, ventureContext: journeyContext, advisorId: persona.id as VentureAdvisorId, stage: evaluation.currentStage, limit: 2 })}`
     }));
 
+    let localReplies = 0;
+    const delivered: CouncilThought[] = [];
     for (const p of personaPrompts) {
       setActiveSpeakerId(p.id);
       const reply = await engine.chat.completions.create({
@@ -1129,26 +1176,34 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         max_tokens: 220
       });
       const generated = reply.choices[0]?.message?.content?.trim();
-      if (!usesReplyScript(generated, languageId)) throw new Error('Local advisor used an unexpected script');
-      const thought = generated;
+      const usable = usesReplyScript(generated, languageId);
+      if (usable) localReplies++;
+      const thought = usable ? generated : fallback.council.find(item => item.id === p.id)!.thought;
       const persona = COUNCIL_PERSONAS.find(c => c.id === p.id)!;
-      setDeliberationFeed(prev => [...prev, { id: p.id, personaName: persona.name, role: persona.role, thought, status: 'completed' }]);
+      const item: CouncilThought = { id: p.id, personaName: persona.name, role: persona.role, thought, status: 'completed' };
+      delivered.push(item);
+      setDeliberationFeed([...delivered]);
       await new Promise(r => setTimeout(r, 300));
     }
     setActiveSpeakerId(null);
-    setActiveModel('gemma_webllm');
+    if (!localReplies) {
+      gemmaFailure.current = `Gemma did not produce usable replies in ${responseLanguage.name}.`;
+      throw new Error(gemmaFailure.current);
+    }
+    if (localReplies < personaPrompts.length) setCouncilEngineNotice(`Gemma answered ${localReplies} of ${personaPrompts.length} roles in ${responseLanguage.name}. Stark filled the remaining replies.`);
+    setActiveModel(localReplies === personaPrompts.length ? 'gemma_webllm' : 'gemma_mixed');
 
-    const synthReply = await engine.chat.completions.create({
-      messages: [
-        { role: 'system', content: `${getReplyLanguageGuide(responseLanguage)} Output ONLY valid JSON (no markdown): {"verdict":"one sentence","actionItems":["a1","a2","a3"],"riskFactor":"Moderate"}` },
-        { role: 'user', content: `Summarize this council deliberation and the founder-specific context in ${responseLanguage.nativeName}. Keep the JSON keys and riskFactor enum in English. Choose a realistic verdict, three actions sized to available time and runway, and an honest risk rating. Vision: "${vision}". Context: ${journeyContext}` }
-      ],
-      temperature: 0.5,
-      max_tokens: 180
-    });
-    let rawSynth = synthReply.choices[0]?.message?.content?.trim() || '{}';
-    rawSynth = rawSynth.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
     try {
+      const synthReply = await engine.chat.completions.create({
+        messages: [
+          { role: 'system', content: `${getReplyLanguageGuide(responseLanguage)} Output ONLY valid JSON (no markdown): {"verdict":"one sentence","actionItems":["a1","a2","a3"],"riskFactor":"Moderate"}` },
+          { role: 'user', content: `Summarize the council's actual replies in ${responseLanguage.nativeName}. Keep the JSON keys and riskFactor enum in English. Choose a realistic verdict and three actions sized to the available time and runway.\nVision: ${vision}\nContext: ${journeyContext}\nAdvisor replies:\n${delivered.map(item => `${item.personaName}: ${item.thought}`).join('\n')}` }
+        ],
+        temperature: 0.5,
+        max_tokens: 360
+      });
+      let rawSynth = synthReply.choices[0]?.message?.content?.trim() || '{}';
+      rawSynth = rawSynth.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
       const parsed = JSON.parse(rawSynth);
       if (!usesReplyScript(parsed.verdict, languageId) || !Array.isArray(parsed.actionItems) ||
           !parsed.actionItems.length || !parsed.actionItems.every((action: unknown) => usesReplyScript(action, languageId))) {
@@ -1157,9 +1212,10 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
       setSynthesis(parsed);
       autoUpdateEvalSheet(parsed.actionItems[0]);
     } catch {
-      const fallbackSynth = generateDynamicHeuristics(vision, profile, evaluation, languageId).synthesis;
-      setSynthesis(fallbackSynth);
-      autoUpdateEvalSheet(fallbackSynth.actionItems?.[0]);
+      setActiveModel('gemma_mixed');
+      setCouncilEngineNotice(previous => [previous, 'Stark provided the directive because Gemma did not return a usable summary.'].filter(Boolean).join(' '));
+      setSynthesis(fallback.synthesis);
+      autoUpdateEvalSheet(fallback.synthesis.actionItems[0]);
     }
   };
 
@@ -1212,6 +1268,8 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     setDeliberationFeed([]);
     setSynthesis(null);
     setActiveModel(null);
+    setCouncilEngineNotice('');
+    gemmaFailure.current = '';
 
     // MODE: In-Browser Gemma Forced
     if (enginePreference === 'gemma') {
@@ -1221,6 +1279,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         return;
       } catch (err) {
         console.warn('[Engine: Gemma] Local execution failed, attempting Gemini Cloud...', err);
+        gemmaFailure.current ||= 'Gemma loaded but could not finish the council review.';
         setDeliberationFeed([]);
       }
     }
@@ -1238,7 +1297,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     }
 
     // Secondary Active Engine: Gemma In-Browser WebLLM
-    if (typeof (navigator as any).gpu !== 'undefined') {
+    if (enginePreference !== 'gemma' && typeof (navigator as any).gpu !== 'undefined') {
       try {
         console.info('[Orchestrator] Engaging Active In-Browser Gemma 2 2B Engine...');
         await executeGemmaDeliberation(vision, languageId, evaluation);
@@ -1246,12 +1305,18 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         return;
       } catch (err) {
         console.warn('[Orchestrator] Gemma WebLLM failed:', err);
+        gemmaFailure.current ||= 'Gemma loaded but could not finish the council review.';
         setDeliberationFeed([]);
       }
     }
 
     // Standby Fallback: Dynamic Stark Heuristic Engine
     console.info('[Orchestrator] Engaging Dynamic Context-Aware Stark Heuristic Engine (Offline Safety Net)...');
+    setCouncilEngineNotice([
+      geminiApiKey.trim() ? 'Gemini did not return a usable council result.' : 'Gemini is not configured.',
+      gemmaFailure.current || 'WebGPU is unavailable in this browser.',
+      'Showing built-in Stark guidance.'
+    ].join(' '));
     await executeStarkEngine(vision, languageId, evaluation);
     setIsDeliberating(false);
   };
@@ -1487,11 +1552,24 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     );
   };
   const dictationOptions = (
-    <label className="flex items-start gap-2 text-xs text-slate-400">
-      <input type="checkbox" className="mt-0.5 accent-cyan-400" checked={cloudVoiceTranscription}
-        onChange={event => setCloudVoiceTranscription(event.target.checked)} disabled={!geminiApiKey.trim() || Boolean(dictationTarget)} />
-      <span>Use Gemini transcription. Your audio is sent to Gemini after you stop recording.</span>
-    </label>
+    <div className="space-y-2 text-xs text-slate-400">
+      {languageChoice === 'auto' ? (
+        <p>Auto detect identifies speech after you stop the mic. On-device transcription downloads a model on first use.</p>
+      ) : (
+        <label className="flex items-start gap-2">
+          <input type="checkbox" className="mt-0.5 accent-cyan-400" checked={preferLocalSpeech}
+            onChange={event => setPreferLocalSpeech(event.target.checked)} disabled={cloudVoiceTranscription || Boolean(dictationTarget)} />
+          <span>Transcribe on this device after recording. Leave unchecked for live browser dictation.</span>
+        </label>
+      )}
+      {geminiApiKey.trim() && (
+        <label className="flex items-start gap-2">
+          <input type="checkbox" className="mt-0.5 accent-cyan-400" checked={cloudVoiceTranscription}
+            onChange={event => setCloudVoiceTranscription(event.target.checked)} disabled={Boolean(dictationTarget)} />
+          <span>Use Gemini transcription. Your audio is sent to Gemini after you stop recording.</span>
+        </label>
+      )}
+    </div>
   );
   const dictationStatus = voiceTranscriptionStatus && (
     <p role="status" className="text-xs text-cyan-300">{voiceTranscriptionStatus}</p>
@@ -1582,7 +1660,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
               </div>
               <div className="flex items-center space-x-1 px-2 py-0.5 rounded-full bg-slate-900 border border-slate-800 text-emerald-400">
                 <span className={`w-1.5 h-1.5 rounded-full ${gemmaStatus === 'ready' ? 'bg-emerald-400 animate-pulse' : gemmaStatus === 'loading' ? 'bg-amber-400 animate-spin' : 'bg-emerald-600'}`} />
-                <span>Gemma 2B: {gemmaStatus === 'ready' ? 'Active' : gemmaStatus === 'loading' ? 'Loading' : 'Ready'}</span>
+                <span>Gemma 2B: {gemmaStatus === 'ready' ? 'Active' : gemmaStatus === 'loading' ? 'Loading' : gemmaStatus === 'error' ? 'Unavailable' : 'Not loaded'}</span>
               </div>
               <div className="flex items-center space-x-1 px-2 py-0.5 rounded-full bg-slate-900/60 border border-slate-850 text-amber-400/80">
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500/80" />
@@ -1955,10 +2033,11 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
             <div className="block p-4 rounded-xl bg-slate-900/70 border border-slate-800">
               <label className="flex items-center justify-between gap-3 text-sm">Conversation language {languagePicker}</label>
               <span className="block text-[11px] text-slate-400 mt-2" aria-live="polite">
-                {languageChoice === 'auto' ? `Detected language: ${inputLanguage.name}. For automatic detection from audio, use Gemini transcription.` : `Dictation and replies are set to ${inputLanguage.name}.`}
+                {languageChoice === 'auto'
+                  ? (visionText.trim() ? `Detected language: ${inputLanguage.name}.` : 'The app detects the language from your text or recording.')
+                  : `Dictation and replies are set to ${inputLanguage.name}.`}
               </span>
               <div className="mt-3">{dictationOptions}</div>
-              {!geminiApiKey.trim() && <span className="block text-[11px] text-slate-500 mt-1">Add a Gemini API key in Configuration to enable multilingual audio transcription.</span>}
             </div>
 
             {/* Gemma In-Browser Readiness Banner */}
@@ -1969,14 +2048,15 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                     <Download className="w-4 h-4 text-emerald-400 shrink-0" />
                     <span className="font-semibold">Local SLM: Gemma 2 2B (In-Browser WebGPU)</span>
                   </div>
-                  {gemmaStatus === 'idle' && (
+                  {(gemmaStatus === 'idle' || gemmaStatus === 'error') && (
                     <button
-                      onClick={initWebLLMEngine}
+                      onClick={() => void initWebLLMEngine().catch(() => {})}
                       className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs transition"
                     >
                       Pre-Warm Gemma
                     </button>
                   )}
+                  {gemmaStatus === 'error' && <span className="text-xs text-amber-300">{gemmaProgress}</span>}
                   {gemmaStatus === 'ready' && (
                     <span className="flex items-center space-x-1 text-[11px] font-mono text-emerald-400">
                       <Check className="w-3.5 h-3.5" />
@@ -2089,6 +2169,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                 <p className="mt-1 text-sm text-white whitespace-pre-wrap break-words">{sessionIdea || submittedIdea}</p>
               </section>
             )}
+            {councilEngineNotice && <p role="status" className="rounded-lg bg-amber-950/40 p-3 text-sm text-amber-200">{councilEngineNotice}</p>}
 
             {gemmaStatus === 'loading' && (
               <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-700/40 space-y-2">
@@ -2474,7 +2555,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                   </div>
                   {liveAdvisor && (
                     <p className="px-4 pt-3 text-xs text-cyan-200">
-                      {cloudVoiceTranscription
+                      {(cloudVoiceTranscription && Boolean(geminiApiKey.trim())) || languageChoice === 'auto' || preferLocalSpeech
                         ? 'Click the mic to talk, then click again to send. Replies play aloud.'
                         : 'Click the mic to speak. Your words appear live. Pause to send, or click the mic again. Replies play aloud.'}
                       {' '}Click the mic during playback to interrupt and speak.

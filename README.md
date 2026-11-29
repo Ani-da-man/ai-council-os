@@ -17,7 +17,7 @@ The five-person council and one-on-one advisors help you choose what to do next 
 
 ## Try the demo
 
-The saved workspace works without a real account or a Gemini key. For cloud responses, automatic detection from recorded speech, and cloud playback, add a Gemini key in **Configuration**.
+The saved workspace works without a real account or a Gemini key. For optional cloud responses, transcription, and playback, add a personal Gemini key in **Configuration**.
 
 ### Try a conversation in your language
 
@@ -47,9 +47,9 @@ To try your own idea from the sample workspace, choose **Convene AI Council**. E
 
 ## How language and playback work
 
-- **Choose or detect a language.** The language picker controls the language of new replies. **Auto detect** follows the language of typed input or a Gemini transcript, with English as the default.
-- **Dictate into the app.** Click the mic once to start and once to stop. Browser dictation shows words as you speak where supported. Select a language first for reliable browser dictation. If browser dictation is unavailable or you want the language detected from audio, enable **Use Gemini transcription**. It sends the recording to Gemini after you stop.
-- **Listen to a reply.** Cloud playback covers all nine languages in the picker and uses the same advisor voices across Gemini Flash TTS and its Flash-Lite backup. Device playback depends on whether a matching voice is installed. You can always read the written reply.
+- **Choose or detect a language.** The picker controls the language of new replies. **Auto detect** identifies the language from typed text or from the audio itself after recording. English is the default for an empty input.
+- **Dictate into the app.** With **Auto detect**, click the mic to record and click again to transcribe. The browser downloads multilingual Whisper weights on first use and processes the recording on your device. Select a language for live browser dictation where supported, or enable **Transcribe on this device** to use Whisper with that language fixed. The optional **Use Gemini transcription** setting sends the recording to Gemini after you stop. If that request fails, the browser tries the local model.
+- **Listen to a reply.** The app reads advisor text and blocks playback while dictation is open. Cloud playback uses fixed voices for all nine languages. Without Gemini, the browser uses an exposed system voice that matches the language and advisor voice profile. Device voice availability varies, and the written reply is always available.
 - **Try the workflow without a key.** Browse the saved demo, use **Review without AI** to draft and save a check-in manually, or open a briefing to read the saved directive in its original language.
 
 ## Run locally
@@ -84,7 +84,7 @@ npm run build
 ## AI options
 
 - **Use your own Gemini key:** open the app's **🔑 Configuration** settings, choose a Gemini cloud model (including the flagship option when available), paste your Google AI API key into **Gemini API Key**, then choose **Save Configuration**. The key is saved in that browser's local storage and used for Gemini cloud responses. The app currently supports Gemini keys; other providers' API keys are not interchangeable.
-- **Gemma in the browser:** local inference uses WebGPU and may need to download model weights the first time. Device and browser support vary.
+- **Gemma in the browser:** local text inference runs on the visitor's GPU, including on Render. It may need to download model weights the first time. The app explains when WebGPU, model loading, or reply validation causes it to use Stark. Speech recognition runs separately from Gemma.
 - **Stark fallback:** a built-in contextual advisor is available if live model calls cannot run.
 
 ## How the advisors give venture guidance
@@ -100,7 +100,7 @@ This repository includes a `render.yaml` Blueprint for the static web app.
 1. Push the repository to GitHub.
 2. In Render, choose **New +** → **Blueprint** and connect the repository.
 3. Render reads `render.yaml`, builds with `npm install && npm run build`, and publishes `dist` with single-page app routing.
-4. Add any required Gemini API key through the Render environment settings if you want cloud AI responses in the deployed app.
+4. The app starts without a cloud key. For Gemini responses and fixed cloud voices, enter a personal key in the app’s **Configuration** panel. A private key placed in a `VITE_` build variable would be shipped in the public browser bundle. For a shared hosted key, use a backend that keeps the key server-side.
 
 ## Tech stack
 
