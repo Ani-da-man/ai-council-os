@@ -7,6 +7,7 @@ import {
   LayoutDashboard, Map, MessageCircle, Users, Target, Volume2, VolumeX
 } from 'lucide-react';
 import { retrieveVentureGuidance, type VentureAdvisorId } from './venturePlaybook';
+import { startBrowserDictation, type DictationSession } from './browserDictation';
 import { generateCouncilSpeech, getSpeechProfile } from './councilSpeech';
 import { COUNCIL_LANGUAGES, detectCouncilLanguageAsync, getCouncilLanguage, getLocalizedCouncilFallback, getLocalizedSynthesisFallback, usesReplyScript, type CouncilLanguageId } from './councilLanguages';
 
@@ -396,9 +397,9 @@ export default function App() {
   const [voicePending, setVoicePending] = useState(false);
   const voiceTranscript = useRef<{ text: string; language: CouncilLanguageId } | null>(null);
   const [isRecording, setIsRecording] = useState(false);
-  const [audioWaveform, setAudioWaveform] = useState<number[]>([15, 25, 40, 20, 60, 30, 45, 15]);
-  const recognitionRef = useRef<any>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const dictation = useRef<DictationSession | null>(null);
+  const [dictationTarget, setDictationTarget] = useState<'vision' | 'advisor' | null>(null);
+  const advisorTranscript = useRef<{ text: string; language: CouncilLanguageId } | null>(null);
   const [isDeliberating, setIsDeliberating] = useState(false);
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
   const [deliberationFeed, setDeliberationFeed] = useState<CouncilThought[]>([]);
@@ -537,43 +538,8 @@ export default function App() {
     return () => { current = false; };
   }, [visionText]);
 
-  // Voice recognition setup
-  useEffect(() => {
-    try {
-      const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      if (!SR) return;
-      recognitionRef.current = new SR();
-      recognitionRef.current.continuous = true;
-      recognitionRef.current.interimResults = true;
-      recognitionRef.current.onresult = (event: any) => {
-        let t = '';
-        for (let i = 0; i < event.results.length; i++) t += `${event.results[i][0].transcript} `;
-        voiceTranscript.current = null;
-        setVisionText(t.trim());
-      };
-      recognitionRef.current.onerror = () => {
-        setIsRecording(false);
-        setVoiceTranscriptionStatus('Browser dictation stopped. Check microphone access or try Gemini transcription.');
-      };
-      recognitionRef.current.onend = () => setIsRecording(false);
-    } catch (e) {
-      console.warn('Speech recognition init error:', e);
-    }
-  }, []);
-
-  useEffect(() => {
-    let interval: any;
-    if (isRecording) {
-      interval = setInterval(() => setAudioWaveform(Array.from({ length: 12 }, () => Math.floor(Math.random() * 75) + 20)), 100);
-    } else {
-      setAudioWaveform([15, 15, 15, 15, 15, 15, 15, 15]);
-    }
-    return () => clearInterval(interval);
-  }, [isRecording]);
-
-  const transcribeRecordedAudio = async (blob: Blob) => {
-    if (!geminiApiKey.trim() || !blob.size) return;
-    setVoiceTranscriptionStatus('Detecting language and refining transcription…');
+  const transcribeRecordedAudio = async (blob: Blob, signal: AbortSignal) => {
+    if (!blob.size) throw new Error('No audio recorded');
     try {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       let binary = '';
@@ -586,7 +552,7 @@ export default function App() {
       let result: any = null;
       for (const model of models) {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
           body: JSON.stringify({
             contents: [{ parts: [
               { inlineData: { mimeType, data: btoa(binary) } },
@@ -603,60 +569,134 @@ export default function App() {
       }
       if (!result?.transcript) throw new Error('No transcript returned');
       const languageId = COUNCIL_LANGUAGES.some(language => language.id === result.language) ? result.language as CouncilLanguageId : await detectCouncilLanguageAsync(result.transcript);
-      voiceTranscript.current = { text: result.transcript, language: languageId };
-      setVisionText(result.transcript);
-      setResponseLanguageId(languageId);
-      setVoiceTranscriptionStatus(`Detected ${getCouncilLanguage(languageId).nativeName}. Review the transcript before continuing.`);
+      return { text: result.transcript as string, language: languageId };
     } catch (error) {
       console.warn('Multilingual voice transcription failed:', error);
-      setVoiceTranscriptionStatus('Gemini transcription was unavailable. Try browser dictation with a language selected, or type your message.');
+      throw error;
     }
   };
 
-  const toggleRecording = async () => {
+  useEffect(() => {
+    setDictationTarget(null);
+    setIsRecording(false);
+    setVoicePending(false);
+    setVoiceTranscriptionStatus('');
+    return () => {
+      const active = dictation.current;
+      dictation.current = null;
+      active?.cancel();
+    };
+  }, [stage, workspaceTab, selectedAdvisorId]);
+
+  const toggleDictation = async (target: 'vision' | 'advisor') => {
     if (voicePending) return;
-    if (isRecording) {
-      if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop();
-      else recognitionRef.current?.stop();
+    if (dictation.current) {
+      setVoicePending(true);
+      setVoiceTranscriptionStatus('Finishing dictation…');
+      dictation.current.stop();
+      return;
+    }
+
+    stopSpeech();
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const initialText = (target === 'vision' ? visionText : advisorInput).trimEnd();
+    const finish = (message?: string) => {
+      dictation.current = null;
+      setDictationTarget(null);
       setIsRecording(false);
-    } else {
+      setVoicePending(false);
+      setVoiceTranscriptionStatus(message || '');
+    };
+    const updateTranscript = (speech: string, language?: CouncilLanguageId) => {
+      const text = [initialText, speech.trim()].filter(Boolean).join(' ');
+      if (target === 'vision') {
+        voiceTranscript.current = language ? { text, language } : null;
+        if (language) setResponseLanguageId(language);
+        setVisionText(text);
+      } else {
+        advisorTranscript.current = language ? { text, language } : null;
+        setAdvisorInput(text);
+      }
+    };
+
+    setDictationTarget(target);
+    setVoiceTranscriptionStatus('Starting microphone…');
+
+    if (!cloudVoiceTranscription || !geminiApiKey.trim()) {
+      const detectedLanguage = target === 'vision' ? responseLanguageId : advisorTranscript.current?.language || 'en';
+      const locale = getCouncilLanguage(languageChoice === 'auto' ? detectedLanguage : languageChoice).locale;
       try {
-        setVoiceTranscriptionStatus('');
-        if (cloudVoiceTranscription && geminiApiKey.trim() && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
-          setVoicePending(true);
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          const chunks: Blob[] = [];
-          let recorder: MediaRecorder;
-          try {
-            recorder = new MediaRecorder(stream);
-            recorder.start();
-          } catch (error) {
-            stream.getTracks().forEach(track => track.stop());
-            throw error;
-          }
-          mediaRecorderRef.current = recorder;
-          recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-          recorder.onstop = () => {
-            stream.getTracks().forEach(track => track.stop());
-            mediaRecorderRef.current = null;
-            setIsRecording(false);
-            setVoicePending(true);
-            const audio = new Blob(chunks, { type: (recorder.mimeType || 'audio/webm').split(';')[0] });
-            void transcribeRecordedAudio(audio).finally(() => setVoicePending(false));
-          };
-        } else {
-          if (!recognitionRef.current) {
-            setVoiceTranscriptionStatus('This browser cannot dictate directly. Enable Gemini transcription or type your idea.');
-            return;
-          }
-          recognitionRef.current.lang = getCouncilLanguage(languageChoice === 'auto' ? responseLanguageId : languageChoice).locale;
-          recognitionRef.current.start();
+        const session = startBrowserDictation(locale, {
+          onListening: () => {
+            setIsRecording(true);
+            setVoiceTranscriptionStatus('Listening. Click the mic again to stop.');
+          },
+          onTranscript: updateTranscript,
+          onFinish: finish
+        });
+        if (session) dictation.current = session;
+        else finish('Live dictation is unavailable in this browser. Use Gemini transcription below, or open the app in Chrome or Edge.');
+      } catch {
+        finish('Could not start live dictation. Check microphone permissions and try again.');
+      }
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      finish('Recording is unavailable in this browser. Check microphone permissions or switch off Gemini transcription to try live dictation.');
+      return;
+    }
+
+    setVoicePending(true);
+    let stream: MediaStream | undefined;
+    let recorder: MediaRecorder | undefined;
+    const tracksOff = () => stream?.getTracks().forEach(track => track.stop());
+    dictation.current = {
+      stop: () => {
+        if (recorder?.state === 'recording') recorder.stop();
+      },
+      cancel: () => {
+        controller.abort();
+        if (recorder?.state === 'recording') recorder.stop();
+        tracksOff();
+      }
+    };
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (signal.aborted) { tracksOff(); return; }
+      const chunks: Blob[] = [];
+      recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+      recorder.onerror = () => {
+        if (signal.aborted) return;
+        dictation.current?.cancel();
+        finish('The microphone stopped recording. Check your input device and try again.');
+      };
+      recorder.onstop = async () => {
+        tracksOff();
+        if (signal.aborted) return;
+        setIsRecording(false);
+        setVoicePending(true);
+        setVoiceTranscriptionStatus('Transcribing your recording…');
+        try {
+          const type = (recorder?.mimeType || chunks[0]?.type || 'audio/webm').split(';')[0];
+          const result = await transcribeRecordedAudio(new Blob(chunks, { type }), signal);
+          if (signal.aborted) return;
+          updateTranscript(result.text, result.language);
+          finish('Transcript added. Review it before sending.');
+        } catch {
+          if (!signal.aborted) finish('Gemini could not transcribe this recording. Try live dictation or record again.');
         }
-        setIsRecording(true);
-      } catch (e) {
-        console.warn(e);
-        setVoiceTranscriptionStatus('Microphone access failed. You can still type your idea.');
-      } finally { setVoicePending(false); }
+      };
+      recorder.start();
+      setIsRecording(true);
+      setVoicePending(false);
+      setVoiceTranscriptionStatus('Recording. Click the mic again to transcribe.');
+    } catch {
+      tracksOff();
+      if (!signal.aborted) finish('Could not access the microphone. Check browser and system microphone permissions.');
     }
   };
 
@@ -1004,7 +1044,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
   // ==========================================
   const triggerCouncilDeliberation = async (overrideVision?: string) => {
     const vision = overrideVision || visionText;
-    if (isDeliberating || isRecording || voicePending) return;
+    if (isDeliberating || dictationTarget) return;
     if (!vision.trim()) {
       alert('Please describe your venture vision.');
       return;
@@ -1134,15 +1174,18 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
 
   const sendAdvisorMessage = async () => {
     const text = advisorInput.trim();
-    if (!text || advisorBusy) return;
+    if (!text || advisorBusy || dictationTarget) return;
     const advisor = COUNCIL_PERSONAS.find(persona => persona.id === selectedAdvisorId) || COUNCIL_PERSONAS[0];
     const journeyContext = getFounderJourneyContext(profile, evalSheet);
     setAdvisorBusy(true);
-    const detectedLanguageId = languageChoice === 'auto' ? await detectCouncilLanguageAsync(text) : languageChoice;
+    const detectedLanguageId = languageChoice === 'auto'
+      ? (advisorTranscript.current?.text === text ? advisorTranscript.current.language : await detectCouncilLanguageAsync(text))
+      : languageChoice;
     const responseLanguage = getCouncilLanguage(detectedLanguageId);
     const ventureGuidance = retrieveVentureGuidance({ question: `${text}\n${visionText}`, ventureContext: journeyContext, advisorId: advisor.id as VentureAdvisorId, stage: evalSheet.currentStage, limit: 3 });
     const thread = [...(advisorChats[advisor.id] || []), { role: 'founder' as const, text }];
     setAdvisorChats(prev => ({ ...prev, [advisor.id]: thread }));
+    advisorTranscript.current = null;
     setAdvisorInput('');
     try {
       let reply = '';
@@ -1173,7 +1216,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
 
   const languagePicker = (
     <select aria-label="Conversation language" value={languageChoice}
-      disabled={isRecording || voicePending || advisorBusy || isDeliberating}
+      disabled={Boolean(dictationTarget) || advisorBusy || isDeliberating}
       onChange={event => setLanguageChoice(event.target.value as CouncilLanguageId | 'auto')}
       className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm">
       <option value="auto">Auto detect</option>
@@ -1181,6 +1224,28 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     </select>
   );
   const inputLanguage = getCouncilLanguage(languageChoice === 'auto' ? responseLanguageId : languageChoice);
+  const dictationButton = (target: 'vision' | 'advisor') => {
+    const active = dictationTarget === target;
+    const label = active ? 'Stop dictation' : 'Start dictation';
+    return (
+      <button type="button" onClick={() => void toggleDictation(target)}
+        disabled={voicePending || (target === 'advisor' && advisorBusy) || isDeliberating}
+        aria-label={label} title={label} aria-pressed={active}
+        className={`absolute top-2 right-2 grid place-items-center w-9 h-9 rounded-lg disabled:opacity-50 ${active && isRecording ? 'bg-red-600 text-white' : 'bg-cyan-950 text-cyan-200 hover:bg-cyan-900'}`}>
+        {active ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+      </button>
+    );
+  };
+  const dictationOptions = (
+    <label className="flex items-start gap-2 text-xs text-slate-400">
+      <input type="checkbox" className="mt-0.5 accent-cyan-400" checked={cloudVoiceTranscription}
+        onChange={event => setCloudVoiceTranscription(event.target.checked)} disabled={!geminiApiKey.trim() || Boolean(dictationTarget)} />
+      <span>Use Gemini transcription. Your audio is sent to Gemini after you stop recording.</span>
+    </label>
+  );
+  const dictationStatus = voiceTranscriptionStatus && (
+    <p role="status" className="text-xs text-cyan-300">{voiceTranscriptionStatus}</p>
+  );
   const playbackDescription = geminiApiKey.trim()
     ? 'Listen sends the written reply to Gemini for voiced playback. If Gemini is unavailable, playback uses a matching device voice.'
     : 'Listen uses voices available on this device. Configure Gemini for expressive voices and more language coverage.';
@@ -1601,12 +1666,8 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
               <span className="block text-[11px] text-slate-400 mt-2" aria-live="polite">
                 {languageChoice === 'auto' ? `Detected language: ${inputLanguage.name}. For automatic detection from audio, use Gemini transcription.` : `Dictation and replies are set to ${inputLanguage.name}.`}
               </span>
-              <label className="flex items-start gap-2 mt-3 text-[11px] text-slate-400">
-                <input type="checkbox" className="mt-0.5 accent-cyan-400" checked={cloudVoiceTranscription} onChange={event => setCloudVoiceTranscription(event.target.checked)} disabled={!geminiApiKey.trim() || isRecording || voicePending} />
-                <span><strong className="text-slate-300">Use Gemini transcription</strong> to detect spoken language. The recording is sent to Gemini when you stop.</span>
-              </label>
+              <div className="mt-3">{dictationOptions}</div>
               {!geminiApiKey.trim() && <span className="block text-[11px] text-slate-500 mt-1">Add a Gemini API key in Configuration to enable multilingual audio transcription.</span>}
-              {voiceTranscriptionStatus && <span className="block text-[11px] text-cyan-300 mt-2" role="status">{voiceTranscriptionStatus}</span>}
             </div>
 
             {/* Gemma In-Browser Readiness Banner */}
@@ -1647,37 +1708,15 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
             )}
 
             <div className="p-6 rounded-2xl bg-slate-900/80 border border-slate-800 backdrop-blur-md space-y-4 shadow-xl">
-              <div className="flex flex-col sm:flex-row items-center gap-4 bg-slate-950/80 p-4 rounded-xl border border-slate-800/80">
-                <button
-                  type="button"
-                  onClick={toggleRecording}
-                  disabled={voicePending}
-                  aria-label={isRecording ? 'Stop recording' : 'Start recording'}
-                  className={`flex items-center justify-center w-12 h-12 rounded-full transition-all ${isRecording ? 'bg-red-500 text-white shadow-[0_0_25px_rgba(239,68,68,0.8)] scale-105' : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-[0_0_20px_rgba(6,182,212,0.4)]'}`}
-                >
-                  {isRecording ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-                </button>
-                <div className="flex-1 w-full">
-                  <div className="flex items-center justify-between text-[11px] mb-1 font-mono text-slate-400">
-                    <span>{isRecording ? 'LISTENING…' : 'Voice-first input ready'}</span>
-                    {isRecording && <span className="text-red-400 animate-pulse">● LIVE</span>}
-                  </div>
-                  <div className="flex items-center space-x-1 h-8 px-3 bg-slate-900/80 rounded-lg border border-slate-800">
-                    {audioWaveform.map((h, i) => (
-                      <div key={i} className="w-1.5 rounded-full bg-cyan-400 transition-all duration-100" style={{ height: `${h}%` }} />
-                    ))}
-                  </div>
-                </div>
+              <div className="relative">
+                <textarea rows={4} value={visionText} aria-label="Venture idea"
+                  readOnly={dictationTarget === 'vision'}
+                  onChange={event => { voiceTranscript.current = null; setVisionText(event.target.value); }}
+                  placeholder="Type or dictate your startup idea. What are you building and who is it for?"
+                  className="w-full bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 pr-14 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500/50 resize-none" />
+                {dictationButton('vision')}
               </div>
-
-              <textarea
-                rows={4}
-                value={visionText}
-                disabled={isRecording || voicePending}
-                onChange={e => { voiceTranscript.current = null; setVisionText(e.target.value); }}
-                placeholder="Describe your startup vision in plain language (e.g. what are you building, who is the customer, what is your unfair advantage?)..."
-                className="w-full bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 text-sm text-slate-100 placeholder-slate-600 focus:outline-none focus:border-cyan-500/50 resize-none"
-              />
+              {dictationStatus}
 
               <div className="space-y-1.5">
                 <span className="text-[10px] uppercase font-bold text-slate-500 font-mono">Quick Demo Scenarios:</span>
@@ -1686,7 +1725,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                     <button
                       key={idx}
                       type="button"
-                      disabled={isRecording || voicePending}
+                      disabled={Boolean(dictationTarget)}
                       onClick={() => { voiceTranscript.current = null; setVisionText(item.text); }}
                       className="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 text-slate-300 transition"
                     >
@@ -1712,7 +1751,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
 
                 <button
                   type="button"
-                  disabled={!visionText.trim() || isRecording || voicePending || isDeliberating}
+                  disabled={!visionText.trim() || Boolean(dictationTarget) || isDeliberating}
                   onClick={() => triggerCouncilDeliberation()}
                   className="w-full sm:w-auto px-6 py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-bold text-sm shadow-[0_0_20px_rgba(6,182,212,0.4)] flex items-center justify-center space-x-2 transition"
                 >
@@ -2053,12 +2092,17 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
                   {speechNotice && <p className="px-4 pt-2 text-xs text-cyan-200" role="status">{speechNotice}</p>}
                   {resumeSpeech}
                   <form onSubmit={event => { event.preventDefault(); void sendAdvisorMessage(); }} className="p-3 flex gap-2">
-                    <input value={advisorInput} onChange={event => setAdvisorInput(event.target.value)}
-                      placeholder={'Ask ' + advisor.name + ' anything about the venture…'}
-                      className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-3 text-sm" />
-                    <button aria-label="Send message" disabled={advisorBusy || !advisorInput.trim()}
+                    <div className="relative flex-1 min-w-0">
+                      <input value={advisorInput} readOnly={dictationTarget === 'advisor'} aria-label="Message to advisor"
+                        onChange={event => { advisorTranscript.current = null; setAdvisorInput(event.target.value); }}
+                        placeholder={'Ask ' + advisor.name + ' anything about the venture…'}
+                        className="w-full min-h-[52px] bg-slate-950 border border-slate-700 rounded-xl px-3 pr-14 py-3 text-sm" />
+                      {dictationButton('advisor')}
+                    </div>
+                    <button aria-label="Send message" disabled={advisorBusy || Boolean(dictationTarget) || !advisorInput.trim()}
                       className="px-4 rounded-xl bg-cyan-500 text-slate-950 disabled:opacity-40"><Send className="w-4 h-4" /></button>
                   </form>
+                  <div className="px-4 pb-3 space-y-2">{dictationStatus}{dictationOptions}</div>
                 </div>
               );
             })()}
