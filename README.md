@@ -1,32 +1,40 @@
 # Venture Vision
 
-Venture Vision is a companion for the long journey of building a venture. It helps founders navigate entrepreneurship, choose their next steps, track progress, and find support as their goals and circumstances change.
+**Venture Vision is a voice-first startup companion built with Indian founders in mind.** Speak an idea in the language you think in, talk it through with an AI advisor, and hear the council’s recommendations in that same language. As your venture grows, talk through what changed and turn those updates into a plan you can review and save.
 
-The app brings together a five-person AI council, one-on-one advisor conversations, a venture roadmap, and a living evaluation sheet. Guidance can take the founder's career path, available time, support and funding, venture stage, runway, priorities, and energy into account.
+You can speak or type in **Tamil, Kannada, Malayalam, Telugu, Marathi, Bengali, Hindi, Gujarati, or English**. Replies in Indian languages aim for the everyday, respectful tone of a conversation with a colleague. Familiar startup terms can stay in English when they’re clearer that way. The interface is in English.
+
+The five-person council and one-on-one advisors help you choose what to do next based on your venture stage and what you have to work with. That might mean a campus founder using support from an entrepreneurship cell, a founder building alongside a job, or someone starting full-time with their own savings.
+
+## What you can do by voice
+
+| Workflow | How it works |
+| --- | --- |
+| **Pitch your idea** | Click the mic in the idea box and describe what you’re building. Review the transcript, then convene the council. The results show the exact idea under review, and you can listen to individual advisors or the council directive. |
+| **Talk to a live advisor** | In **Talk to an Advisor**, select **Start live mode** and use the mic. With supported browser dictation, the words appear as you speak. Replies can play aloud in the advisor’s assigned voice. Click the mic during playback to interrupt and ask a follow-up. |
+| **Check in on your venture** | Open **Voice Check-in** and talk through progress, blockers, and next steps. Review the draft and any suggested changes to the priority, bottleneck, or milestone. **Confirm and save** applies the changes you approve and adds a venture log entry. |
+| **Hear the council briefing** | In **AI Council**, choose **Prepare briefing**, then **Listen to briefing**. Hear the next step and where the advisors agree or differ. Choose **Why this next step?** when the council session provides enough context for an explanation. |
 
 ## Try the demo
 
-There are two ways to explore the app. No real account is needed; the sign-in is a demo flow and accepts any email and password.
+The saved workspace works without a real account or a Gemini key. For cloud responses, automatic detection from recorded speech, and cloud playback, add a Gemini key in **Configuration**.
 
-### Open the saved workspace snapshot
+### Try a conversation in your language
 
-1. Open the app's welcome page.
-2. Choose **Explore the startup workspace demo**.
-3. Venture Vision opens a sample CleanCity AI startup with a populated overview, roadmap, council discussion, activity history, and advisor conversation.
-4. Use the workspace tabs to browse the snapshot. You can update the sample founder journey and venture evaluation too.
-
-This is the quickest option for a short review. It opens saved sample content, so you can see the main workspace without first running an AI evaluation.
+1. On the welcome page, choose **Explore the startup workspace demo**. This opens a sample CleanCity AI venture with a roadmap, council discussion, and advisor chat.
+2. Open **Talk to an Advisor**, choose **Conversation language**, and select a language such as Tamil. Choose **Start live mode**, click the mic, and ask what to test before the next pilot. You can also type your question.
+3. Read the reply or use **Listen** to hear it. Try **Voice Check-in** next to turn a spoken update into a draft for the venture log. For a Wispr Flow demo, focus the check-in text box and use your Flow dictation shortcut.
 
 To try your own idea from the sample workspace, choose **Convene AI Council**. Enter your idea in the editor and submit it. The council results show the exact **Idea under review**.
 
 ### Walk through the founder flow
 
 1. On the welcome page, choose **Enter Founder Chamber**.
-2. Sign in with any email and password, or choose **Instant 1-Click Founder Demo Access**.
+2. Choose **Instant 1-Click Founder Demo Access**, or enter sample credentials in the demo sign-in form.
 3. Enter a founder name, venture name, and role. Add your founder journey: career path, support or funding, and time available. These details can be changed later in the workspace.
 4. Continue through the council introduction, then describe a venture idea on the vision screen. You can type your own idea or choose one of the example ideas. If voice input is available in your browser, you can use it too.
 5. Choose **Convene the Council** to get perspectives from the five advisors. When cloud AI is unavailable or not configured, the app can use local Gemma when the browser supports WebGPU, then its built-in Stark fallback.
-6. Fill in the Startup Evaluation Sheet: choose the current stage and update your priority, bottleneck, milestone, and runway. Choose **Continue to Workspace** to move on, **Save Snapshot & Open Workspace** to record this evaluation first, or **Iterate: Re-convene Council** to run another council cycle.
+6. Fill in the Startup Evaluation Sheet with your current stage, priority, bottleneck, milestone, and runway. Choose **Continue to Workspace**, **Save Snapshot & Open Workspace** to record this evaluation first, or **Review idea and reconvene** to revise your idea and run another council session.
 7. In the workspace, use **Overview** to see current standing, **Roadmap** to track stages, **AI Council** to convene again or choose an advisor, and **Talk to an Advisor** for a one-on-one conversation. Return as the venture changes and update the evaluation to keep the advice current.
 
 ## What is in the workspace?
@@ -37,11 +45,12 @@ To try your own idea from the sample workspace, choose **Convene AI Council**. E
 - **One-on-one advisor:** talk with a selected council member at any point.
 - **Evaluation and history:** save a snapshot of the venture's current state and look back at earlier council cycles.
 
-### Try the voice workflows
+## How language and playback work
 
-- **Voice Check-in:** Open the tab and dictate or type a progress update. Select **Prepare check-in**, review the draft, and use **Confirm and save** to add it to the venture log and apply any changes you approve. Gemini can suggest field updates and ask one follow-up. Without a key, you can still save and edit the draft yourself. You can also dictate into the focused text box with Wispr Flow.
-- **Live Advisor Mode:** In **Talk to an Advisor**, select **Start live mode**. Click the mic and speak. With live browser dictation, pause or click again to send. With Gemini transcription, click again to end your turn and send. Replies play aloud in the assigned advisor's voice when playback is available. Click the mic during playback to interrupt and take another turn.
-- **Spoken Council Briefing:** In **AI Council** or after a council session, select **Prepare briefing**. Listen to the next step and where advisors agree or differ. Use **Why this next step?** when the session records enough context to explain it. Without Gemini, the app can read the saved directive in its original language.
+- **Choose or detect a language.** The language picker controls the language of new replies. **Auto detect** follows the language of typed input or a Gemini transcript, with English as the default.
+- **Dictate into the app.** Click the mic once to start and once to stop. Browser dictation shows words as you speak where supported. Select a language first for reliable browser dictation. If browser dictation is unavailable or you want the language detected from audio, enable **Use Gemini transcription**. It sends the recording to Gemini after you stop.
+- **Listen to a reply.** Cloud playback covers all nine languages in the picker and uses the same advisor voices across Gemini Flash TTS and its Flash-Lite backup. Device playback depends on whether a matching voice is installed. You can always read the written reply.
+- **Try the workflow without a key.** Browse the saved demo, use **Review without AI** to draft and save a check-in manually, or open a briefing to read the saved directive in its original language.
 
 ## Run locally
 
@@ -83,18 +92,6 @@ npm run build
 Each council member has a distinct voice, reasoning style, and role. Before responding, Gemini and Gemma receive a small set of relevant notes from the Venture Vision playbook in `src/venturePlaybook.ts`. It covers customer discovery, testing an MVP, markets and sales, pricing, cash and runway, funding, metrics, teams, legal and IP risks, AI and deep-tech products, founder sustainability, and decision-making. Notes are selected for the founder's question, venture stage, and advisor role. The same playbook also informs the Stark fallback.
 
 This is prompt-time guidance: the app retrieves relevant knowledge for each response. It does not update the underlying model weights. Advisors are instructed to distinguish general practices from assumptions about a particular company, avoid inventing facts or statistics, and flag high-stakes legal, tax, investment, or regulated-industry decisions for qualified review.
-
-## Voice-first conversations and Indian language support
-
-The interface stays in English. In the venture vision or advisor chat, leave **Conversation language** on **Auto detect**, or choose English, Marathi, Hindi, Tamil, Kannada, Malayalam, Telugu, Bengali, or Gujarati. The choice applies to dictation and new replies. With automatic detection, the council and advisor follow the language of your input, with English as the default.
-
-Click the mic inside the venture idea or advisor message box to start live dictation, and click again to stop. Words appear in the box as you speak when browser dictation is supported. Choose a conversation language for dictation in that language. If your browser blocks live dictation, try Chrome or Edge or enable **Use Gemini transcription** with a configured API key. That option sends the recording to Gemini after you stop and can detect the language from the audio. Review or edit the transcript before sending it.
-
-Use **Listen** on a council or one-on-one advisor reply, or **Listen to directive**. With a configured Gemini key, cloud playback covers all nine languages in the picker. Gemini 3.8 Flash TTS and its Flash-Lite backup use the same assigned voices. Jarvis, D.U.M.-E, and Ultron use male voices. Friday and Edith use female voices. If cloud playback is unavailable, the app uses a device voice only when it matches the language and, for an advisor, is labeled with the matching gender. The written reply stays visible when no matching voice is available.
-
-Live council and advisor replies in Indian languages use everyday, respectful phrasing. Familiar startup terms can stay in English when that makes the reply easier to understand.
-
-The demo workspace snapshot does not need an API key. Live Gemini responses require your configured Gemini key; local Gemma can run without a key when the browser supports WebGPU. If neither is available, the built-in fallback is used.
 
 ## Deploy to Render
 
