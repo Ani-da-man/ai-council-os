@@ -8,8 +8,8 @@ import {
 } from 'lucide-react';
 import { retrieveVentureGuidance, type VentureAdvisorId } from './venturePlaybook';
 import { startBrowserDictation, type DictationSession } from './browserDictation';
-import { generateCouncilSpeech, getSpeechProfile } from './councilSpeech';
-import { COUNCIL_LANGUAGES, detectCouncilLanguageAsync, getCouncilLanguage, getLocalizedCouncilFallback, getLocalizedSynthesisFallback, usesReplyScript, type CouncilLanguageId } from './councilLanguages';
+import { findDeviceVoice, generateCouncilSpeech, getSpeechProfile } from './councilSpeech';
+import { COUNCIL_LANGUAGES, detectCouncilLanguageAsync, getCouncilLanguage, getReplyLanguageGuide, getLocalizedCouncilFallback, getLocalizedSynthesisFallback, usesReplyScript, type CouncilLanguageId } from './councilLanguages';
 
 // ==========================================
 // INTELLIGENCE STACK CONFIGURATION
@@ -762,14 +762,13 @@ export default function App() {
       finish('Spoken playback is unavailable. The written reply is available.');
       return;
     }
-    const voices = window.speechSynthesis.getVoices();
-    const matching = voices.filter(voice => voice.lang.toLowerCase().split(/[-_]/)[0] === language.id);
-    const voice = matching.find(item => item.lang.toLowerCase() === language.locale.toLowerCase()) || matching[0];
+    const profile = getSpeechProfile(personaId);
+    const voice = findDeviceVoice(window.speechSynthesis.getVoices(), language, personaId);
     if (!voice) {
-      finish('No matching ' + language.name + ' voice is available. Add a device voice or check your Gemini configuration.');
+      const voiceType = profile.gender ? ` ${profile.gender}` : '';
+      finish(`No matching${voiceType} ${language.name} device voice is available. Check your Gemini configuration to hear this reply.`);
       return;
     }
-    const profile = getSpeechProfile(personaId);
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = voice.lang;
     utterance.voice = voice;
@@ -851,7 +850,7 @@ export default function App() {
 Founder: ${profile.name || 'Founder'} (${profile.role || 'CEO'})
 Venture: ${profile.companyName || 'The Venture'}
 Raw Venture Vision: "${vision}"
-Input and reply language: ${responseLanguage.name} (${responseLanguage.nativeName}), written in ${responseLanguage.script} script.
+${getReplyLanguageGuide(responseLanguage)}
 
 FOUNDER JOURNEY AND LIVE VENTURE CONTEXT (use this to personalize every recommendation):
 ${journeyContext}
@@ -964,7 +963,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
     const engine = await initWebLLMEngine();
     const journeyContext = getFounderJourneyContext(profile, evalSheet);
     const responseLanguage = getCouncilLanguage(languageId);
-    const adaptiveGuidance = `Reply in ${responseLanguage.name} (${responseLanguage.nativeName}) using ${responseLanguage.script} script. Adapt all advice to this founder's real constraints and journey. Do not assume full-time availability, outside funding, prior startup experience, or readiness to scale. Recommend an achievable next move for the current stage and resources; call out assumptions or ask one concise question when a key fact is missing. Give clear recommendations based on sound general practice, but label uncertainty about this specific company. Never invent statistics, evidence, laws, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nFounder and venture context:\n${journeyContext}`;
+    const adaptiveGuidance = `${getReplyLanguageGuide(responseLanguage)} Adapt all advice to this founder's real constraints and journey. Do not assume full-time availability, outside funding, prior startup experience, or readiness to scale. Recommend an achievable next move for the current stage and resources; call out assumptions or ask one concise question when a key fact is missing. Give clear recommendations based on sound general practice, but label uncertainty about this specific company. Never invent statistics, evidence, laws, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nFounder and venture context:\n${journeyContext}`;
     const personaPrompts = COUNCIL_PERSONAS.map(persona => ({
       id: persona.id,
       system: `You are ${persona.name}, ${persona.role}. Your focus is ${persona.expertise.join(', ')}. ${persona.voiceGuide} Stay in your own lane; offer your distinct perspective in 2-3 sentences. ${adaptiveGuidance}\n\nRelevant venture playbook:\n${retrieveVentureGuidance({ question: vision, ventureContext: journeyContext, advisorId: persona.id as VentureAdvisorId, stage: evalSheet.currentStage, limit: 2 })}`
@@ -992,7 +991,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
 
     const synthReply = await engine.chat.completions.create({
       messages: [
-        { role: 'system', content: 'Output ONLY valid JSON (no markdown): {"verdict":"one sentence","actionItems":["a1","a2","a3"],"riskFactor":"Moderate"}' },
+        { role: 'system', content: `${getReplyLanguageGuide(responseLanguage)} Output ONLY valid JSON (no markdown): {"verdict":"one sentence","actionItems":["a1","a2","a3"],"riskFactor":"Moderate"}` },
         { role: 'user', content: `Summarize this council deliberation and the founder-specific context in ${responseLanguage.nativeName}. Keep the JSON keys and riskFactor enum in English. Choose a realistic verdict, three actions sized to available time and runway, and an honest risk rating. Vision: "${vision}". Context: ${journeyContext}` }
       ],
       temperature: 0.5,
@@ -1193,7 +1192,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
         const model = ['gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.8-flash'].includes(geminiModel) ? geminiModel : DEFAULT_GEMINI_MODEL;
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\nReply in ${responseLanguage.name} (${responseLanguage.nativeName}) using ${responseLanguage.script} script.\n\nFounder: ${profile.name}. Venture: ${profile.companyName}. Venture vision: ${visionText}.\n\nFounder journey and current state:\n${journeyContext}\n\nRelevant venture playbook:\n${ventureGuidance}\n\nAdapt to this person's career path, available time, funding/support, runway, stage, current priority, and energy. Avoid generic advice or assuming full-time work, venture funding, or prior experience. Give practical help sized to their real circumstances; if critical context is missing, ask one concise question. Keep your own voice distinct while replying directly. Distinguish established principles from assumptions about this particular company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nConversation:\n${thread.map(message => `${message.role}: ${message.text}`).join('\n')}` }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 700 } })
+          body: JSON.stringify({ contents: [{ parts: [{ text: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\n${getReplyLanguageGuide(responseLanguage)}\n\nFounder: ${profile.name}. Venture: ${profile.companyName}. Venture vision: ${visionText}.\n\nFounder journey and current state:\n${journeyContext}\n\nRelevant venture playbook:\n${ventureGuidance}\n\nAdapt to this person's career path, available time, funding/support, runway, stage, current priority, and energy. Avoid generic advice or assuming full-time work, venture funding, or prior experience. Give practical help sized to their real circumstances; if critical context is missing, ask one concise question. Keep your own voice distinct while replying directly. Distinguish established principles from assumptions about this particular company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nConversation:\n${thread.map(message => `${message.role}: ${message.text}`).join('\n')}` }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 700 } })
         });
         if (!response.ok) throw new Error(`Gemini returned HTTP ${response.status}`);
         const result = await response.json();
@@ -1204,7 +1203,7 @@ Return ONLY a valid JSON object (no markdown, no code fences) with exactly this 
       if (!usesReplyScript(reply, detectedLanguageId)) reply = '';
       if (!reply && typeof (navigator as any).gpu !== 'undefined') {
         const engine = await initWebLLMEngine();
-        const result = await engine.chat.completions.create({ messages: [{ role: 'system', content: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\nReply in ${responseLanguage.name} (${responseLanguage.nativeName}) using ${responseLanguage.script} script. Give practical founder advice adapted to their actual career path, resources, available time, runway, stage, current priority, and energy. Do not assume full-time availability or venture funding; size advice to their circumstances and ask one concise question if a critical fact is missing. Keep your own voice distinct. Distinguish established principles from assumptions about this company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nFounder and venture context:\n${journeyContext}\nVision: ${visionText}\n\nRelevant venture playbook:\n${ventureGuidance}` }, ...thread.map(message => ({ role: message.role === 'founder' ? 'user' : 'assistant', content: message.text }))], temperature: 0.7, max_tokens: 650 });
+        const result = await engine.chat.completions.create({ messages: [{ role: 'system', content: `You are ${advisor.name}, ${advisor.role}. Expertise: ${advisor.expertise.join(', ')}.\n\nYOUR PERSONALITY AND VOICE:\n${advisor.voiceGuide}\n\n${getReplyLanguageGuide(responseLanguage)} Give practical founder advice adapted to their actual career path, resources, available time, runway, stage, current priority, and energy. Do not assume full-time availability or venture funding; size advice to their circumstances and ask one concise question if a critical fact is missing. Keep your own voice distinct. Distinguish established principles from assumptions about this company. Do not invent facts, statistics, or citations. Flag legal, tax, investment, and regulated-industry questions for qualified professional review.\n\nFounder and venture context:\n${journeyContext}\nVision: ${visionText}\n\nRelevant venture playbook:\n${ventureGuidance}` }, ...thread.map(message => ({ role: message.role === 'founder' ? 'user' : 'assistant', content: message.text }))], temperature: 0.7, max_tokens: 650 });
         reply = result.choices[0]?.message?.content?.trim() || '';
       }
       if (!usesReplyScript(reply, detectedLanguageId)) reply = getLocalizedCouncilFallback(detectedLanguageId, advisor.id) || `${advisor.name} is ready to help with ${advisor.expertise[0].toLowerCase()}. Configure a Gemini key or enable WebGPU for a live AI reply. For now, frame the decision, the evidence you have, and what you need to decide next.`;

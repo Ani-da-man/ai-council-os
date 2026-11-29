@@ -68,7 +68,9 @@ The interface stays in English. In the venture vision or advisor chat, leave **C
 
 Click the mic inside the venture idea or advisor message box to start live dictation, and click again to stop. Words appear in the box as you speak when browser dictation is supported. Choose a conversation language for dictation in that language. If your browser blocks live dictation, try Chrome or Edge or enable **Use Gemini transcription** with a configured API key. That option sends the recording to Gemini after you stop and can detect the language from the audio. Review or edit the transcript before sending it.
 
-Use **Listen** on a council or one-on-one advisor reply, or **Listen to directive**. With a configured Gemini key, cloud playback covers all nine languages in the picker. The written reply is sent to Gemini 3.8 Flash TTS, with Flash-Lite TTS as a backup if the primary model is rate limited or unavailable. Each advisor uses a distinct voice and delivery style. If cloud playback is unavailable, the app tries a device voice in the same language with advisor-specific pitch and pace. The written reply stays visible when no matching voice is available.
+Use **Listen** on a council or one-on-one advisor reply, or **Listen to directive**. With a configured Gemini key, cloud playback covers all nine languages in the picker. Gemini 3.8 Flash TTS and its Flash-Lite backup use the same assigned voices. Jarvis, D.U.M.-E, and Ultron use male voices. Friday and Edith use female voices. If cloud playback is unavailable, the app uses a device voice only when it matches the language and, for an advisor, is labeled with the matching gender. The written reply stays visible when no matching voice is available.
+
+Live council and advisor replies in Indian languages use everyday, respectful phrasing. Familiar startup terms can stay in English when that makes the reply easier to understand.
 
 The demo workspace snapshot does not need an API key. Live Gemini responses require your configured Gemini key; local Gemma can run without a key when the browser supports WebGPU. If neither is available, the built-in fallback is used.
 

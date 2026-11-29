@@ -24,6 +24,25 @@ export function getCouncilLanguage(id: string): CouncilLanguage {
   return COUNCIL_LANGUAGES.find(language => language.id === id) || COUNCIL_LANGUAGES[0];
 }
 
+// Examples demonstrate register only. The model should still answer the founder's actual question.
+const everydayExamples: Record<Exclude<CouncilLanguageId, 'en'>, string> = {
+  ta: 'இந்த வாரம் மூன்று வாடிக்கையாளர்களிடம் பேசிப் பாருங்கள். இப்போது இந்தப் பிரச்சினையை எப்படி சமாளிக்கிறார்கள் என்று கேளுங்கள்.',
+  kn: 'ಈ ವಾರ ಮೂವರು ಗ್ರಾಹಕರ ಜೊತೆ ಮಾತನಾಡಿ. ಈಗ ಈ ಸಮಸ್ಯೆಯನ್ನು ಹೇಗೆ ನಿಭಾಯಿಸುತ್ತಿದ್ದಾರೆ ಅಂತ ಕೇಳಿ.',
+  ml: 'ഈ ആഴ്ച മൂന്ന് ഉപഭോക്താക്കളോട് സംസാരിച്ചുനോക്കൂ. ഈ പ്രശ്നം ഇപ്പോൾ അവർ എങ്ങനെ കൈകാര്യം ചെയ്യുന്നു എന്ന് ചോദിക്കൂ.',
+  te: 'ఈ వారం ముగ్గురు కస్టమర్లతో మాట్లాడి చూడండి. ఈ సమస్యను ఇప్పుడు వాళ్లు ఎలా పరిష్కరిస్తున్నారో అడగండి.',
+  mr: 'या आठवड्यात तीन ग्राहकांशी बोलून बघा. सध्या ते ही अडचण कशी सोडवतात ते विचारा.',
+  bn: 'এই সপ্তাহে তিনজন গ্রাহকের সঙ্গে কথা বলে দেখুন। এখন তাঁরা সমস্যাটা কীভাবে সামলাচ্ছেন, সেটা জিজ্ঞেস করুন।',
+  hi: 'इस हफ़्ते तीन ग्राहकों से बात करके देखिए। पूछिए कि वे अभी इस दिक्कत को कैसे संभालते हैं।',
+  gu: 'આ અઠવાડિયે ત્રણ ગ્રાહકો સાથે વાત કરી જુઓ. અત્યારે તેઓ આ સમસ્યા કેવી રીતે ઉકેલે છે એ પૂછો.'
+};
+
+export function getReplyLanguageGuide(language: CouncilLanguage): string {
+  const instruction = `Reply in ${language.name} (${language.nativeName}) using ${language.script} script.`;
+  if (language.id === 'en') return instruction;
+  const example = everydayExamples[language.id];
+  return `${instruction} Use modern, everyday ${language.name}, as a respectful colleague would speak to a founder. Use short sentences, familiar words and polite forms of address. Avoid literary, archaic, bureaucratic or artificially pure vocabulary, as well as slang, strongly regional expressions and overly familiar forms of address. Keep familiar startup terms in English when founders commonly use them that way. Keep the advisor's personality through emphasis and phrasing. Match this register without reusing the sample's advice unless relevant: "${example}"`;
+}
+
 export function usesReplyScript(text: unknown, id: CouncilLanguageId): text is string {
   if (typeof text !== 'string' || !text.trim()) return false;
   const script = getCouncilLanguage(id).script;
@@ -93,14 +112,14 @@ const NON_ENGLISH_FALLBACKS: Partial<Record<CouncilLanguageId, LocalizedFallback
   },
   ta: {
     council: {
-      jarvis: 'இந்த கட்டத்தில் பொருந்தும் உள்ளூர் விதிகள், ஒப்பந்தங்கள், அறிவுசார் சொத்துரிமைகளைச் சரிபார்க்கவும். முக்கியமான சட்ட முடிவுகளுக்கு நிபுணரிடம் ஆலோசனை பெறவும்.',
-      friday: 'இந்த வாரம் ஒரு சிறிய மாதிரி அல்லது சோதனையை உருவாக்குங்கள். வாடிக்கையாளர் கருத்துக்குப் பிறகே அடுத்த அம்சங்களைச் சேர்க்கவும்.',
-      edith: 'வாடிக்கையாளர் யார், அவர் இப்போது என்ன மாற்று வழியைப் பயன்படுத்துகிறார், இதற்குப் பணம் செலுத்துவாரா என்பதை முதலில் அறியுங்கள். முதலீடு மட்டுமே நிதி வழி அல்ல.',
-      dume: 'உங்கள் பயணம் உங்களுக்கே உரியது. ஆற்றல் குறைவாக இருந்தால் இன்றைய வேலையைச் சுருக்கி, ஓய்வுக்கும் நேரம் ஒதுக்குங்கள்.',
-      ultron: 'வாடிக்கையாளர்களுக்கு இது உண்மையில் தேவை என்று முன்கூட்டியே கருதுவதே பெரிய ஆபத்து. செலவை உயர்த்தும் முன் சிறிய சோதனையில் தேவையைப் பாருங்கள்.'
+      jarvis: 'இந்த கட்டத்தில் எந்த விதிகள் பொருந்தும் என்று பாருங்கள். முக்கியமான ஒப்பந்தத்தில் கையெழுத்திடும் முன் ஒரு நிபுணரிடம் பேசுங்கள்.',
+      friday: 'இந்த வாரம் ஒரு சின்ன மாதிரியை செய்து பாருங்கள். பயன்படுத்தியவர்களின் கருத்தைக் கேட்டு, அடுத்து என்ன சேர்க்கலாம் என்று முடிவு செய்யுங்கள்.',
+      edith: 'யாருக்கு இது தேவை, இப்போது என்ன பயன்படுத்துகிறார்கள், இதற்குப் பணம் கொடுப்பார்களா என்று தெரிந்துகொள்ளுங்கள்.',
+      dume: 'இன்று ஆற்றல் குறைவாக இருந்தால், முடிக்கக்கூடிய ஒரு வேலையை மட்டும் எடுத்துக்கொள்ளுங்கள். ஓய்வுக்கும் நேரம் வையுங்கள்.',
+      ultron: 'மக்களுக்கு இது தேவை என்று ஊகித்துச் செலவு செய்யாதீர்கள். முதலில் ஒரு சின்ன சோதனையில் அதைத் தெரிந்துகொள்ளுங்கள்.'
     },
-    verdict: 'வாடிக்கையாளரின் முக்கியத் தேவையைச் சிறிய சோதனையில் சரிபார்த்து, ஆதாரம் கிடைத்த பிறகே அடுத்த முதலீட்டைச் செய்யுங்கள்.',
-    actions: ['இந்த வாரம் முடிக்கக்கூடிய ஒரு சிறிய சோதனையைத் தேர்ந்தெடுக்கவும்.', 'குறைந்தது மூன்று வாடிக்கையாளர்களிடம் அவர்களின் தற்போதைய சிக்கலைக் கேளுங்கள்.', 'முடிவையும் அடுத்த படியையும் evaluation sheet-இல் பதிவு செய்யுங்கள்.']
+    verdict: 'வாடிக்கையாளர்களுக்கு என்ன தேவை என்பதை முதலில் ஒரு சின்ன சோதனையில் பாருங்கள். அதன் முடிவைப் பார்த்து அடுத்த செலவை முடிவு செய்யுங்கள்.',
+    actions: ['இந்த வாரம் முடிக்கக்கூடிய ஒரு சோதனையைத் தேர்வு செய்யுங்கள்.', everydayExamples.ta, 'என்ன தெரிந்தது, அடுத்து என்ன செய்வீர்கள் என்பதை evaluation sheet-ல் எழுதுங்கள்.']
   },
   kn: {
     council: {

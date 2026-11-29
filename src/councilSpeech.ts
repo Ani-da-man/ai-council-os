@@ -1,16 +1,29 @@
 import type { CouncilLanguage } from './councilLanguages';
 
-const profiles: Record<string, { voice: string; rate: number; pitch: number; style: string }> = {
-  jarvis: { voice: 'Charon', rate: 0.94, pitch: 0.93, style: 'A composed chief of staff. Measured, precise and quietly reassuring, with short pauses before decisions.' },
-  friday: { voice: 'Puck', rate: 1.06, pitch: 1.08, style: 'An energetic product teammate. Curious and upbeat, with crisp emphasis on the next experiment.' },
-  edith: { voice: 'Autonoe', rate: 0.97, pitch: 1.04, style: 'A thoughtful strategist. Clear and confident, with natural pauses to distinguish evidence from guesses.' },
-  dume: { voice: 'Achird', rate: 0.89, pitch: 1.02, style: 'A warm, patient mentor. Gentle and conversational, with a relaxed pace and room between ideas.' },
-  ultron: { voice: 'Kore', rate: 0.91, pitch: 0.83, style: 'A stern but fair colleague. Firm, grounded and direct, with understated emphasis on risks. Keep the delivery humane.' },
+const profiles: Record<string, { voice: string; gender?: 'male' | 'female'; rate: number; pitch: number; style: string }> = {
+  jarvis: { voice: 'Charon', gender: 'male', rate: 0.94, pitch: 0.93, style: 'A composed chief of staff. Measured, precise and quietly reassuring, with short pauses before decisions.' },
+  friday: { voice: 'Laomedeia', gender: 'female', rate: 1.06, pitch: 1.08, style: 'An energetic product teammate. Curious and upbeat, with crisp emphasis on the next experiment.' },
+  edith: { voice: 'Autonoe', gender: 'female', rate: 0.97, pitch: 1.04, style: 'A thoughtful strategist. Clear and confident, with natural pauses to distinguish evidence from guesses.' },
+  dume: { voice: 'Achird', gender: 'male', rate: 0.89, pitch: 1.02, style: 'A warm, patient mentor. Gentle and conversational, with a relaxed pace and room between ideas.' },
+  ultron: { voice: 'Orus', gender: 'male', rate: 0.91, pitch: 0.83, style: 'A stern but fair colleague. Firm, grounded and direct, with understated emphasis on risks. Keep the delivery humane.' },
   directive: { voice: 'Sulafat', rate: 0.95, pitch: 1, style: 'A calm facilitator with clear diction and a natural pause between action items.' }
 };
 
 export function getSpeechProfile(personaId: string) {
   return profiles[personaId] || profiles.directive;
+}
+
+export function findDeviceVoice(voices: SpeechSynthesisVoice[], language: CouncilLanguage, personaId: string) {
+  const { gender } = getSpeechProfile(personaId);
+  const matching = voices.filter(voice => {
+    if (voice.lang.toLowerCase().split(/[-_]/)[0] !== language.id) return false;
+    if (!gender) return true;
+    // Web Speech exposes no gender field. Only accept explicitly labeled device voices.
+    const labels = voice.name.toLowerCase().match(/\b(?:male|female)\b/g);
+    return Boolean(labels?.length && labels.every(label => label === gender));
+  });
+  matching.sort((a, b) => a.voiceURI.localeCompare(b.voiceURI));
+  return matching.find(voice => voice.lang.toLowerCase().replace('_', '-') === language.locale.toLowerCase()) || matching[0];
 }
 
 export async function generateCouncilSpeech(text: string, language: CouncilLanguage, personaId: string, key: string, signal: AbortSignal) {
@@ -35,6 +48,9 @@ class SpeechRequestError extends Error {
 
 async function requestCouncilSpeech(model: string, text: string, language: CouncilLanguage, personaId: string, key: string, signal: AbortSignal) {
   const profile = getSpeechProfile(personaId);
+  const delivery = language.id === 'en'
+    ? 'Speak naturally in English.'
+    : `Speak in contemporary, everyday ${language.name} with a polite conversational delivery.`;
   const response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
@@ -48,7 +64,7 @@ async function requestCouncilSpeech(model: string, text: string, language: Counc
           text,
           annotations: [{
             type: 'speech_metadata',
-            style: `${profile.style} Speak naturally in ${language.name}. Use human cadence and preserve names and words from other languages as written.`
+            style: `${profile.style} ${delivery} Use natural pauses and human cadence. Read the reply as written. Preserve names and words from other languages.`
           }]
         }]
       }],
